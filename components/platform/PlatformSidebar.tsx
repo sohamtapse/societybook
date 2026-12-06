@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   Building2,
   Layers,
@@ -14,12 +14,10 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 
 export function PlatformSidebar() {
   const pathname = usePathname();
-  const router = useRouter();
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/platform-login");
-    router.refresh();
+    window.location.href = "/platform-login";
   }
 
   const navItems = [

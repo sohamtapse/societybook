@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
 import {
   Building2,
@@ -35,7 +35,6 @@ export function AdminShell({ children }: AdminShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
   const pathname = usePathname();
-  const router = useRouter();
 
   // Load current user context
   useEffect(() => {
@@ -46,7 +45,7 @@ export function AdminShell({ children }: AdminShellProps) {
         if (res.ok && data.user) {
           setUserInfo(data.user);
         } else if (data.error && data.error.toLowerCase().includes("suspended")) {
-          router.push("/login?suspended=1");
+          window.location.href = "/login?suspended=1";
         }
       } catch (err) {
         console.error("Failed to load user session", err);
@@ -74,8 +73,7 @@ export function AdminShell({ children }: AdminShellProps) {
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
-    router.refresh();
+    window.location.href = "/login";
   }
 
   function hasAny(codes?: string[]) {

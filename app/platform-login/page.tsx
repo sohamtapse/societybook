@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { ShieldCheck, ArrowRight, Loader2 } from "lucide-react";
 
 export default function PlatformLoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("superadmin@societybook.internal");
   const [password, setPassword] = useState("SuperAdmin@Secure2026!");
   const [error, setError] = useState<string | null>(null);
@@ -32,8 +30,7 @@ export default function PlatformLoginPage() {
         throw new Error(data.error || "Authentication failed");
       }
 
-      router.push("/platform");
-      router.refresh();
+      window.location.href = "/platform";
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in as operator");
     } finally {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import Link from "next/link";
 import {
   Building2,
@@ -22,7 +22,6 @@ interface PlatformShellProps {
 export function PlatformShell({ children }: PlatformShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = usePathname();
-  const router = useRouter();
 
   // Automatically close mobile drawer when navigating
   useEffect(() => {
@@ -43,8 +42,7 @@ export function PlatformShell({ children }: PlatformShellProps) {
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/platform-login");
-    router.refresh();
+    window.location.href = "/platform-login";
   }
 
   const navItems = [
