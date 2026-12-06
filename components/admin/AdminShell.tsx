@@ -121,6 +121,7 @@ export function AdminShell({ children }: AdminShellProps) {
         "accounting.view",
         "accounting.create_entry",
         "accounting.approve_entry",
+        "accounting.manage_setup",
         "accounting.view_balance_sheet",
       ],
     },

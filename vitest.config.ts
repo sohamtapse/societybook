@@ -9,6 +9,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    testTimeout: 60000,
+    hookTimeout: 180000,
   },
 });
 

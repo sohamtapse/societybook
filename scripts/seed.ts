@@ -30,6 +30,7 @@ async function seed() {
     { code: "accounting.view", module: "accounting", description: "View chart of accounts and general ledger" },
     { code: "accounting.create_entry", module: "accounting", description: "Create journal entries" },
     { code: "accounting.approve_entry", module: "accounting", description: "Approve maker-checker journal entries" },
+    { code: "accounting.manage_setup", module: "accounting", description: "Manage chart of accounts, financial years, opening balances, vendors and funds" },
     { code: "accounting.view_balance_sheet", module: "accounting", description: "View balance sheet and financial reports" },
     { code: "complaints.assign", module: "complaints", description: "Assign complaints to staff" },
     { code: "complaints.resolve", module: "complaints", description: "Resolve complaints" },

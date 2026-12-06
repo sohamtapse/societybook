@@ -75,20 +75,20 @@ limits. - Platform Super Admin allocates a maximum number of flats to
 each society. - Enforce flat limits in backend/database transactions,
 not only in the UI. - Subscription revenue belongs to the SaaS platform.
 
-B. Society payments: - Residents pay the society directly. - Each
-Society Admin configures the society’s own UPI ID, QR code and/or bank
-details. - Residents scan the society’s QR and pay directly to the
-society’s bank/UPI account. - The SaaS platform must not collect, pool
-or route society maintenance payments into the SaaS provider’s merchant
-account. - Resident can submit UTR/reference number and optionally
-payment proof. - Payment submission creates a PENDING verification
-record. It must not automatically mark dues paid. - Authorized society
-staff verifies the payment against bank/UPI records and approves or
-rejects it. - After approval, create the receipt and post the accounting
-journal entry. - A static UPI QR does not independently confirm payment.
-Automatic confirmation requires a supported bank/UPI verification
-integration; otherwise use manual UTR verification and approval. - Cash
-and bank transfer payments must also be supported.
+B. Society payments (Maintenance & Collections): - Residents pay
+maintenance dues online via an integrated Payment Gateway (UPI, Cards,
+NetBanking, Wallets) OR offline (Cash / Bank Transfer / Cheque). -
+Multi-tenant settlement options: (1) Gateway Split / Route / Marketplace
+linked accounts (e.g. Razorpay Route or Cashfree Easy Split) where
+payments settle directly into each society's linked bank account, OR (2)
+Per-society Payment Gateway credentials configured by the Society Admin
+(encrypted at rest). - Online payments are verified automatically via
+signed Payment Gateway webhooks (HMAC signature verification) and
+idempotent transaction tracking; upon verified capture, automatically
+mark dues paid, generate a sequential receipt, and post the
+double-entry accounting journal entry. - Offline payments (Cash, NEFT/RTGS,
+Cheque) still support pending verification / authorized staff approval
+before receipt generation and journal posting.
 
 Keep separate tables/modules for subscription payments and society
 payments.
@@ -119,8 +119,8 @@ and flats. - Allocate flats to owners/tenants/residents. - Manage
 resident portal accounts and credentials. - Manage staff and dynamic
 roles/permissions. - Manage maintenance, payments, receipts, expenses,
 accounting, funds, complaints, notices and reports. - Configure society
-UPI QR and bank payment methods. - Approve/reject payment submissions. -
-Initiate resident password resets. - Manage admin/staff permissions. -
+payment gateway / settlement account and offline bank payment methods. -
+Approve/reject offline payment submissions. - Initiate resident password resets. - Manage admin/staff permissions. -
 All sensitive actions must be audited.
 
 C. Society Staff: - Society Admin creates custom roles and assigns
@@ -137,14 +137,15 @@ must be scoped by user_id + society_id + role_id.
 D. Resident: - Resident portal is read-only for society information. -
 Residents can view their flat information, maintenance demands,
 outstanding dues, payment history, receipts, society notices and
-complaint status (if enabled). - Residents can scan the society QR and
-pay directly to the society. - Residents can submit payment
-UTR/reference and optional payment proof for verification. - Residents
-cannot edit flat/resident details, maintenance demands, payments,
-receipts, accounting, expenses, society settings or other users. -
-Resident’s only business write action is payment-reference/proof
-submission, which creates a pending verification record.
-Authentication/session operations are also allowed. - Resident cannot
+complaint status (if enabled). - Residents can pay maintenance dues
+online via the integrated Payment Gateway (UPI, Cards, NetBanking) with
+automatic webhook-verified receipt generation. - Residents can also
+submit offline bank transfer/UTR reference and optional payment proof for
+verification. - Residents cannot edit flat/resident details, maintenance
+demands, payments, receipts, accounting, expenses, society settings or
+other users. - Resident’s business write actions are initiating online
+gateway checkout orders and submitting offline payment-reference/proof
+records. Authentication/session operations are also allowed. - Resident cannot
 change their own password. - Resident cannot reset another user’s
 password. - Do not expose admin APIs to resident accounts.
 
@@ -254,7 +255,7 @@ audit logs
 B. Society setup: - Society registration/details - Registration number -
 Address and contact details - Society settings - Financial year settings
 (default India/Maharashtra April 1 to March 31) - Buildings and wings -
-Society bank accounts - Society payment methods / UPI QR settings
+Society bank accounts - Society payment gateway & settlement settings
 
 C. Flat and resident management: - Flats, flat numbers, area in sq.ft.,
 status - Owners and tenants - Resident profiles - Multiple owners per
@@ -273,11 +274,12 @@ according to applicable bye-laws/policy) - Demand notices and
 reminders - Payment allocations to one or more demands - Credit/debit
 adjustments where appropriate
 
-E. Payments and receipts: - Cash - UPI QR paid directly to society -
-Bank transfer - UTR/reference submission - Payment proof upload
-(optional) - Pending verification workflow - Authorized
-approval/rejection - Receipt generation only after verified/approved
-payment - Unique sequential receipt numbering per society and financial
+E. Payments and receipts: - Online Payment Gateway (UPI, Cards,
+NetBanking with signed webhook verification) - Cash - Bank transfer /
+Cheque - UTR/reference submission for offline transfers - Payment proof
+upload (optional) - Pending verification workflow for offline payments -
+Authorized approval/rejection - Automatic receipt generation on verified
+gateway capture or approved offline payment - Unique sequential receipt
 year/series - Reversals and corrections with audit trail - Never delete
 posted financial records
 
@@ -592,9 +594,10 @@ Fund balances - Quick actions: generate demands, verify payments, create
 expense, view ledger
 
 C. Resident dashboard: - Flat information - Outstanding dues -
-Maintenance demands - Society UPI QR / payment instructions - Payment
-reference submission - Payment history - Download receipts - Notices -
-Complaint status if enabled - Profile details in read-only mode
+Maintenance demands - Online "Pay Now" Payment Gateway checkout (UPI,
+Cards, NetBanking) - Offline payment reference submission - Payment
+history - Download receipts - Notices - Complaint status if enabled -
+Profile details in read-only mode
 
 Resident portal must be mobile-first and simple. Do not show accounting
 admin controls to residents.
@@ -669,9 +672,11 @@ and fund-wise opening balances) - Accounting tests
 
 MILESTONE 4 - MAINTENANCE AND COLLECTIONS - Maintenance heads and
 calculation rules - Demand generation - Demand line items - Outstanding
-calculations - Partial/advance/unallocated payments - Society QR setup -
-Payment reference submission - Payment verification and approval -
-Receipt generation - Automatic journal posting after approval
+calculations - Partial/advance/unallocated payments - Payment gateway
+setup & checkout integration - Signed webhook verification & idempotent
+capture - Offline payment reference submission, verification and
+approval - Receipt generation - Automatic journal posting after verified
+capture or approval
 
 MILESTONE 5 - EXPENSES AND FUNDS - Vendor management - Bills and
 expenses - Approval workflow - Cash/bank payments -
@@ -759,7 +764,9 @@ Use an .env.example file with placeholders only, for example: -
 DATABASE_URL - DATABASE_URL_DIRECT (if required for migrations) -
 JWT_ACCESS_SECRET - JWT_REFRESH_SECRET - APP_URL - STORAGE_ENDPOINT -
 STORAGE_BUCKET - STORAGE_ACCESS_KEY - STORAGE_SECRET_KEY -
-SUBSCRIPTION_PAYMENT_GATEWAY_KEY - SUBSCRIPTION_PAYMENT_GATEWAY_SECRET
+SUBSCRIPTION_PAYMENT_GATEWAY_KEY - SUBSCRIPTION_PAYMENT_GATEWAY_SECRET -
+SOCIETY_PAYMENT_GATEWAY_KEY - SOCIETY_PAYMENT_GATEWAY_SECRET -
+SOCIETY_PAYMENT_GATEWAY_WEBHOOK_SECRET
 
 Do not commit real secrets.
 

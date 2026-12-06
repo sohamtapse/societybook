@@ -100,11 +100,25 @@ export const chartOfAccounts = pgTable(
     requiresVendor: boolean("requires_vendor").notNull().default(false),
     requiresFund: boolean("requires_fund").notNull().default(false),
     isSystemAccount: boolean("is_system_account").notNull().default(false),
+    // Stable key other modules use to locate well-known accounts (e.g. maintenance_receivable)
+    systemKey: varchar("system_key", { length: 64 }),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("chart_of_accounts_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.parentAccountId],
+      foreignColumns: [table.societyId, table.id],
+      name: "chart_of_accounts_parent_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("chart_of_accounts_society_system_key_uq")
+      .on(table.societyId, table.systemKey)
+      .where(sql`${table.systemKey} IS NOT NULL`),
+    check(
+      "chart_of_accounts_type_chk",
+      sql`${table.accountType} IN ('asset','liability','equity','income','expense')`
+    ),
     uniqueIndex("chart_of_accounts_society_code_uq").on(table.societyId, table.code),
     index("chart_of_accounts_society_idx").on(table.societyId),
   ]
@@ -159,6 +173,35 @@ export const vendors = pgTable(
     unique("vendors_society_id_id_uq").on(table.societyId, table.id),
     uniqueIndex("vendors_society_code_uq").on(table.societyId, table.code),
     index("vendors_society_idx").on(table.societyId),
+  ]
+);
+
+/**
+ * Gap-free-per-transaction voucher counters. Incremented atomically inside the posting
+ * transaction with INSERT ... ON CONFLICT DO UPDATE ... RETURNING, so concurrent postings
+ * serialise on the counter row and can never receive the same voucher number.
+ */
+export const voucherSequences = pgTable(
+  "voucher_sequences",
+  {
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    financialYearId: uuid("financial_year_id").notNull(),
+    series: varchar("series", { length: 16 }).notNull(),
+    lastNumber: integer("last_number").notNull().default(0),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.financialYearId],
+      foreignColumns: [financialYears.societyId, financialYears.id],
+      name: "voucher_sequences_fy_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("voucher_sequences_pk_uq").on(
+      table.societyId,
+      table.financialYearId,
+      table.series
+    ),
   ]
 );
 

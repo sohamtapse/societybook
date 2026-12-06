@@ -158,3 +158,22 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 | `audit_observations` | Audit | Auditor findings and rectification tracking |
 | `report_snapshots` | Audit | Optional saved financial report snapshots |
 
+
+---
+
+## Milestone 3 — Accounting engine notes
+
+**Source of truth:** `journal_lines`. Trial balance, ledgers, flat/vendor/fund balances and reconciliation are all computed from it (`lib/services/accounting/reports.ts`); no balance tables exist.
+
+**Additions**
+- `chart_of_accounts.system_key` — stable key for well-known accounts (`maintenance_receivable`, `sundry_creditors`, `member_advances`, `bank`, …) so later modules post to the right account.
+- `voucher_sequences` — row-locked counter per (society, FY, series); voucher format `JV/2026-27/00001`.
+- Constraints: one current FY per society, one reversal per entry, `status` / `account_type` CHECKs, composite parent FK on the chart of accounts.
+
+**DB safeguards** (`db/sql/accounting_safeguards.sql`, apply with `npm run db:accounting-safeguards`; idempotent). Triggers enforce even for writes that bypass the service: immutable entries/lines, balanced entries with ≥2 lines (deferred to COMMIT), required flat/vendor/fund dimensions, no group/inactive accounts, no posting into locked periods / closed years / out-of-period dates. Test-only escape hatch: `SET LOCAL app.allow_ledger_purge = 'on'` allows DELETE (never set it in app code).
+
+**Posting rules** (`lib/services/accounting/posting.ts`): `postJournalEntry(input, tx?)` is the only way to create entries; pass `tx` to join a caller's transaction. Idempotent on `(society, idempotencyKey)` (same key + same content → replay, different content → 409). Reversal = mirror entry (same dimensions) + original marked `reversed`; a reversal cannot be reversed.
+
+**Permissions:** `accounting.view` (reads), `accounting.create_entry` (manual journals), `accounting.approve_entry` (reversals, period lock/unlock), `accounting.manage_setup` (new: CoA, financial years, opening balances, vendors, funds).
+
+**Deferred / not in M3 (documented, not silent):** maker-checker approval workflow (statuses `draft`/`pending_approval` exist but no policy flag yet), balance sheet / income & expenditure / cash & bank books (Milestone 6), financial-year closing (Milestone 7), vendor bills & fund transactions UI (Milestone 5). The default chart of accounts and fund classification are a starting template and need accountant/auditor review.
