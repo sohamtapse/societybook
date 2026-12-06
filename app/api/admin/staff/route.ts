@@ -13,6 +13,14 @@ const addStaffSchema = z.object({
   fullName: z.string().min(2).max(255),
   phone: z.string().min(10).max(32).optional().nullable(),
   roleId: z.string().uuid(),
+  initialPassword: z
+    .string()
+    .transform((v) => v.trim())
+    .optional()
+    .nullable()
+    .refine((v) => !v || v.length >= 6, {
+      message: "Initial password must be at least 6 characters if specified",
+    }),
 });
 
 export async function GET(_request: NextRequest) {
@@ -103,7 +111,10 @@ export async function POST(request: NextRequest) {
       let temporaryPassword: string | null = null;
 
       if (!existingUser) {
-        temporaryPassword = generateSecureTemporaryPassword(12);
+        temporaryPassword =
+          data.initialPassword && data.initialPassword.length > 0
+            ? data.initialPassword
+            : generateSecureTemporaryPassword(12);
         const passwordHash = await hashPassword(temporaryPassword);
 
         [existingUser] = await tx
@@ -173,8 +184,16 @@ export async function POST(request: NextRequest) {
           id: result.user.id,
           email: result.user.email,
           fullName: result.user.fullName,
+          phone: result.user.phone,
+          status: result.user.status,
           role: result.role.name,
         },
+        role: {
+          id: result.role.id,
+          name: result.role.name,
+          isSystemAdmin: result.role.isSystemAdmin,
+        },
+        initialPassword: result.temporaryPassword,
         temporaryPassword: result.temporaryPassword, // Provided only once if user was newly created
       },
       { status: 201 }

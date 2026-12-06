@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
-import { platformUsers, users, userSocietyRoles, societyRoles } from "@/db/schema";
+import { platformUsers, users, userSocietyRoles, societyRoles, societies } from "@/db/schema";
 import { verifyPassword } from "@/lib/auth/password";
 import { signAccessToken, signRefreshToken } from "@/lib/auth/tokens";
 import { setAuthCookies } from "@/lib/auth/cookies";
@@ -104,16 +104,19 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: "Invalid email or password" }, { status: 401 });
     }
 
-    // Find user's societies
+    // Find user's societies and verify society status
     const userSocieties = await db
       .select({
         societyId: userSocietyRoles.societyId,
+        societyName: societies.name,
+        societyStatus: societies.status,
         roleId: userSocietyRoles.roleId,
         roleName: societyRoles.name,
       })
       .from(userSocietyRoles)
       .innerJoin(societyRoles, eq(societyRoles.id, userSocietyRoles.roleId))
-      .where(eq(userSocietyRoles.userId, user.id));
+      .innerJoin(societies, eq(societies.id, userSocietyRoles.societyId))
+      .where(and(eq(userSocietyRoles.userId, user.id), eq(userSocietyRoles.isActive, true)));
 
     if (userSocieties.length === 0) {
       return Response.json(
@@ -132,6 +135,14 @@ export async function POST(request: NextRequest) {
           error: "User is not a member of the specified society",
           availableSocieties: userSocieties.map((s) => s.societyId),
         },
+        { status: 403 }
+      );
+    }
+
+    // Check if society is active
+    if (activeSociety.societyStatus !== "active") {
+      return Response.json(
+        { error: `This society is currently ${activeSociety.societyStatus}. Access is disabled.` },
         { status: 403 }
       );
     }

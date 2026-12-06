@@ -1,16 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { Building2, ArrowRight, Loader2 } from "lucide-react";
+import { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Building2, ArrowRight, Loader2, AlertTriangle } from "lucide-react";
 
-export default function SocietyStaffLoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [societyId, setSocietyId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get("suspended") === "1") {
+      setError("This society is currently suspended. Access is disabled.");
+    }
+  }, [searchParams]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -44,6 +51,81 @@ export default function SocietyStaffLoginPage() {
   }
 
   return (
+    <form
+      onSubmit={handleSubmit}
+      className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-md p-6 shadow-2xl space-y-4"
+    >
+      {error && (
+        <div className="p-3 rounded-lg border border-red-500/20 bg-red-500/10 text-xs text-red-400 font-medium flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <div>
+        <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+          Staff Email Address
+        </label>
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="secretary@society.com"
+          className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+          Password
+        </label>
+        <input
+          type="password"
+          required
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="••••••••••••"
+          className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+          Society UUID (Optional)
+        </label>
+        <input
+          type="text"
+          value={societyId}
+          onChange={(e) => setSocietyId(e.target.value)}
+          placeholder="Leave blank for default assigned society"
+          className="w-full px-3 py-2 text-xs bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 font-mono"
+        />
+      </div>
+
+      <button
+        type="submit"
+        disabled={loading}
+        className="w-full mt-2 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 font-medium text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow"
+      >
+        {loading ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Signing In...
+          </>
+        ) : (
+          <>
+            Enter Society Management
+            <ArrowRight className="w-4 h-4" />
+          </>
+        )}
+      </button>
+    </form>
+  );
+}
+
+export default function SocietyStaffLoginPage() {
+  return (
     <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4 py-12 text-zinc-100 antialiased selection:bg-zinc-800">
       <div className="w-full max-w-[400px]">
         {/* Brand Header */}
@@ -61,76 +143,9 @@ export default function SocietyStaffLoginPage() {
           </p>
         </div>
 
-        {/* Form Card */}
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-md p-6 shadow-2xl space-y-4"
-        >
-          {error && (
-            <div className="p-3 rounded-lg border border-red-500/20 bg-red-500/10 text-xs text-red-400 font-medium">
-              {error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-              Staff Email Address
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="secretary@society.com"
-              className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••••••"
-              className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Society UUID (Optional)
-            </label>
-            <input
-              type="text"
-              value={societyId}
-              onChange={(e) => setSocietyId(e.target.value)}
-              placeholder="Leave blank for default assigned society"
-              className="w-full px-3 py-2 text-xs bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 font-mono"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full mt-2 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 font-medium text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Signing In...
-              </>
-            ) : (
-              <>
-                Enter Society Management
-                <ArrowRight className="w-4 h-4" />
-              </>
-            )}
-          </button>
-        </form>
+        <Suspense fallback={<div className="h-64 rounded-xl border border-zinc-800/80 bg-zinc-900/40 animate-pulse" />}>
+          <LoginForm />
+        </Suspense>
 
         {/* Footer info */}
         <div className="mt-8 text-center text-xs text-zinc-500 space-y-2">

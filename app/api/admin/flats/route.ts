@@ -28,7 +28,7 @@ const createFlatSchema = z.object({
 
 export async function GET(_request: NextRequest) {
   try {
-    const staff = await requireSocietyStaff();
+    const staff = await requireSocietyStaff(undefined, "flats.view");
 
     // Query flats with building, wing, portal account, and single owner info
     const flatRows = await db

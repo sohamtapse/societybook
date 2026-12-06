@@ -2,8 +2,18 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { societies, plans, societyLimits, subscriptions } from "@/db/schema";
+import {
+  societies,
+  plans,
+  societyLimits,
+  subscriptions,
+  users,
+  userSocietyRoles,
+  societyRoles,
+} from "@/db/schema";
 import { requirePlatformAdmin, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
+import { hashPassword } from "@/lib/auth/password";
+import { generateSecureTemporaryPassword } from "@/lib/services/provisioning";
 import { logPlatformAction } from "@/lib/audit";
 
 const createSocietySchema = z.object({
@@ -24,6 +34,34 @@ const createSocietySchema = z.object({
   planId: z.string().uuid(),
   customMaxFlats: z.number().int().positive().optional(),
   customMaxUsers: z.number().int().positive().optional(),
+  // Initial Society Admin Profile (Optional)
+  adminFullName: z
+    .string()
+    .transform((v) => v.trim())
+    .optional()
+    .refine((v) => !v || v.length >= 2, {
+      message: "Admin full name must be at least 2 characters",
+    }),
+  adminEmail: z
+    .string()
+    .transform((v) => v.toLowerCase().trim())
+    .optional()
+    .refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), {
+      message: "Invalid admin email address",
+    }),
+  adminPhone: z
+    .string()
+    .transform((v) => v.trim())
+    .optional()
+    .nullable(),
+  adminPassword: z
+    .string()
+    .transform((v) => v.trim())
+    .optional()
+    .nullable()
+    .refine((v) => !v || v.length >= 6, {
+      message: "Admin password must be at least 6 characters if specified",
+    }),
 });
 
 export async function GET() {
@@ -81,6 +119,14 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: `Society code "${data.code}" already exists` }, { status: 409 });
     }
 
+    // Check initial admin validation
+    if ((data.adminEmail && !data.adminFullName) || (data.adminFullName && !data.adminEmail)) {
+      return Response.json(
+        { error: "Both Admin Full Name and Admin Email are required to configure the initial society administrator" },
+        { status: 400 }
+      );
+    }
+
     // Verify chosen plan
     const [plan] = await db
       .select()
@@ -95,7 +141,7 @@ export async function POST(request: NextRequest) {
     const maxFlats = data.customMaxFlats ?? plan.maxFlatsDefault;
     const maxUsers = data.customMaxUsers ?? plan.maxUsersDefault;
 
-    // Create Society, Limits, and Subscription atomically in a transaction
+    // Create Society, Limits, Subscription, Roles, and optional Initial Admin atomically
     const result = await db.transaction(async (tx) => {
       const [newSociety] = await tx
         .insert(societies)
@@ -132,19 +178,121 @@ export async function POST(request: NextRequest) {
         expiresAt,
       });
 
-      return newSociety;
+      // Seed standard Maharashtra society roles
+      const standardRoles = [
+        { name: "Society Admin", description: "Full society administrative privileges", isSystemAdmin: true },
+        { name: "Chairman", description: "Managing committee chairman with approval authorities", isSystemAdmin: false },
+        { name: "Secretary", description: "Society secretary managing operations and communications", isSystemAdmin: false },
+        { name: "Treasurer", description: "Managing financial records and accounting approvals", isSystemAdmin: false },
+        { name: "Accountant", description: "Day-to-day bookkeeper and invoice clerk", isSystemAdmin: false },
+        { name: "Committee Member", description: "Managing committee member with review rights", isSystemAdmin: false },
+      ];
+
+      const insertedRoles = await tx
+        .insert(societyRoles)
+        .values(standardRoles.map((r) => ({ ...r, societyId: newSociety.id })))
+        .returning();
+
+      const adminRole = insertedRoles.find((r) => r.name === "Society Admin") || insertedRoles[0];
+
+      // Optionally provision Initial Society Admin
+      let adminUserRecord: typeof users.$inferSelect | null = null;
+      let initialPassword: string | null = null;
+
+      if (data.adminEmail && data.adminFullName) {
+        const [existingUser] = await tx
+          .select()
+          .from(users)
+          .where(eq(users.email, data.adminEmail))
+          .limit(1);
+
+        if (!existingUser) {
+          const rawPassword = data.adminPassword?.trim();
+          initialPassword = rawPassword && rawPassword.length >= 6
+            ? rawPassword
+            : generateSecureTemporaryPassword(12);
+
+          const passwordHash = await hashPassword(initialPassword);
+
+          const [createdUser] = await tx
+            .insert(users)
+            .values({
+              email: data.adminEmail,
+              fullName: data.adminFullName.trim(),
+              phone: data.adminPhone?.trim() || null,
+              passwordHash,
+              status: "active",
+            })
+            .returning();
+
+          adminUserRecord = createdUser;
+        } else {
+          adminUserRecord = existingUser;
+          if (data.adminPassword?.trim() && data.adminPassword.trim().length >= 6) {
+            const rawPassword = data.adminPassword.trim();
+            const passwordHash = await hashPassword(rawPassword);
+            const [updated] = await tx
+              .update(users)
+              .set({
+                passwordHash,
+                fullName: data.adminFullName.trim() || existingUser.fullName,
+                phone: data.adminPhone?.trim() || existingUser.phone,
+              })
+              .where(eq(users.id, existingUser.id))
+              .returning();
+            adminUserRecord = updated;
+            initialPassword = rawPassword;
+          }
+        }
+
+        // Link admin user to new society with Society Admin role
+        await tx.insert(userSocietyRoles).values({
+          userId: adminUserRecord.id,
+          societyId: newSociety.id,
+          roleId: adminRole.id,
+          isActive: true,
+        });
+      }
+
+      return {
+        society: newSociety,
+        admin: adminUserRecord
+          ? {
+              id: adminUserRecord.id,
+              email: adminUserRecord.email,
+              fullName: adminUserRecord.fullName,
+              phone: adminUserRecord.phone,
+              role: adminRole.name,
+            }
+          : null,
+        initialPassword,
+      };
     });
 
     await logPlatformAction({
       platformUserId: admin.id,
-      societyId: result.id,
+      societyId: result.society.id,
       action: "society.create",
       entityType: "societies",
-      entityId: result.id,
-      metadata: { code: result.code, maxFlats, maxUsers, planId: plan.id },
+      entityId: result.society.id,
+      metadata: {
+        code: result.society.code,
+        maxFlats,
+        maxUsers,
+        planId: plan.id,
+        adminEmail: result.admin?.email,
+      },
     });
 
-    return Response.json({ success: true, society: result }, { status: 201 });
+    return Response.json(
+      {
+        success: true,
+        society: result.society,
+        admin: result.admin,
+        initialPassword: result.initialPassword,
+      },
+      { status: 201 }
+    );
   } catch (error) {
     if (error instanceof AuthenticationError) return Response.json({ error: error.message }, { status: 401 });
     if (error instanceof AuthorizationError) return Response.json({ error: error.message }, { status: 403 });

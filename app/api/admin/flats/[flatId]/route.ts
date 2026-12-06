@@ -16,7 +16,7 @@ export async function GET(
   { params }: { params: Promise<{ flatId: string }> }
 ) {
   try {
-    const staff = await requireSocietyStaff();
+    const staff = await requireSocietyStaff(undefined, "flats.view");
     const { flatId } = await params;
 
     // 1. Fetch flat details

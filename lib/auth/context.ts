@@ -9,6 +9,7 @@ import {
   rolePermissions,
   permissions,
   societyRoles,
+  societies,
 } from "@/db/schema";
 import {
   verifyAccessToken,
@@ -26,6 +27,7 @@ export interface AuthenticatedUser {
   credentialVersion: number;
   permissions?: Set<string>;
   isSystemAdmin?: boolean;
+  roleNames?: string[];
 }
 
 export class AuthenticationError extends Error {
@@ -125,11 +127,27 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
       throw new AuthenticationError("Credentials have been revoked. Please re-login");
     }
 
+    // Verify society exists and is active
+    const [soc] = await db
+      .select({ id: societies.id, status: societies.status })
+      .from(societies)
+      .where(eq(societies.id, payload.societyId))
+      .limit(1);
+
+    if (!soc || soc.status !== "active") {
+      throw new AuthorizationError(
+        soc?.status === "suspended"
+          ? "Society account is suspended. Access denied"
+          : "Society is inactive or not found"
+      );
+    }
+
     // Load active society roles, permissions, and admin status
     const activeRoles = await db
       .select({
         permissionCode: permissions.code,
         isSystemAdmin: societyRoles.isSystemAdmin,
+        roleName: societyRoles.name,
       })
       .from(userSocietyRoles)
       .innerJoin(
@@ -156,6 +174,9 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
       );
 
     const isSystemAdmin = activeRoles.some((r) => r.isSystemAdmin);
+    const roleNames = Array.from(
+      new Set(activeRoles.map((r) => r.roleName).filter(Boolean))
+    );
     const userPerms = new Set<string>(
       activeRoles.map((r) => r.permissionCode).filter(Boolean) as string[]
     );
@@ -168,6 +189,7 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
       credentialVersion: u.credentialVersion,
       permissions: userPerms,
       isSystemAdmin,
+      roleNames,
     };
   }
 
@@ -190,6 +212,17 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
 
     if (flatAccount.credentialVersion !== payload.credentialVersion) {
       throw new AuthenticationError("Portal credentials have been reset. Please re-login");
+    }
+
+    // Verify resident's society is active
+    const [soc] = await db
+      .select({ id: societies.id, status: societies.status })
+      .from(societies)
+      .where(eq(societies.id, flatAccount.societyId))
+      .limit(1);
+
+    if (!soc || soc.status !== "active") {
+      throw new AuthorizationError("Society portal is currently suspended");
     }
 
     return {

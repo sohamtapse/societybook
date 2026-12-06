@@ -1,7 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Plus, ShieldCheck, X, Loader2, Edit3, CheckCircle2, AlertCircle } from "lucide-react";
+import {
+  Building2,
+  Plus,
+  ShieldCheck,
+  X,
+  Loader2,
+  Edit3,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
+  Copy,
+  Check,
+  UserCheck,
+} from "lucide-react";
 
 interface SocietyRow {
   id: string;
@@ -53,6 +66,44 @@ export function SocietiesClient({
   const [planId, setPlanId] = useState(availablePlans[0]?.id || "");
   const [customMaxFlats, setCustomMaxFlats] = useState("");
 
+  // Initial Admin Profile inputs
+  const [adminFullName, setAdminFullName] = useState("");
+  const [adminEmail, setAdminEmail] = useState("");
+  const [adminPhone, setAdminPhone] = useState("");
+  const [adminPassword, setAdminPassword] = useState("");
+
+  // Credential reveal modal state
+  const [credentialModalOpen, setCredentialModalOpen] = useState(false);
+  const [revealedCreds, setRevealedCreds] = useState<{
+    societyName: string;
+    societyCode: string;
+    adminFullName: string;
+    adminEmail: string;
+    initialPassword: string;
+    isReset?: boolean;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Reset Admin Password modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false);
+  const [resetTargetSociety, setResetTargetSociety] = useState<SocietyRow | null>(null);
+  const [societyAdmins, setSocietyAdmins] = useState<
+    Array<{ id: string; fullName: string; email: string; roleName: string }>
+  >([]);
+  const [selectedAdminId, setSelectedAdminId] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
+  const [loadingAdmins, setLoadingAdmins] = useState(false);
+
+  async function copyToClipboard(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy credentials", err);
+    }
+  }
+
   // Edit Form inputs
   const [editName, setEditName] = useState("");
   const [editStatus, setEditStatus] = useState<"active" | "suspended" | "archived">("active");
@@ -95,6 +146,10 @@ export function SocietiesClient({
           contactEmail: contactEmail.trim() || undefined,
           planId,
           customMaxFlats: customMaxFlats ? parseInt(customMaxFlats, 10) : undefined,
+          adminFullName: adminFullName.trim() || undefined,
+          adminEmail: adminEmail.trim() || undefined,
+          adminPhone: adminPhone.trim() || undefined,
+          adminPassword: adminPassword.trim() || undefined,
         }),
       });
 
@@ -124,8 +179,24 @@ export function SocietiesClient({
       setCode("");
       setName("");
       setRegistrationNumber("");
+      setContactEmail("");
       setCustomMaxFlats("");
+      setAdminFullName("");
+      setAdminEmail("");
+      setAdminPhone("");
+      setAdminPassword("");
       setModalOpen(false);
+
+      if (data.initialPassword && data.admin) {
+        setRevealedCreds({
+          societyName: data.society.name,
+          societyCode: data.society.code,
+          adminFullName: data.admin.fullName,
+          adminEmail: data.admin.email,
+          initialPassword: data.initialPassword,
+        });
+        setCredentialModalOpen(true);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error creating society");
     } finally {
@@ -179,6 +250,73 @@ export function SocietiesClient({
       setEditingSociety(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error updating society");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function openResetModal(soc: SocietyRow) {
+    setResetTargetSociety(soc);
+    setSocietyAdmins([]);
+    setSelectedAdminId("");
+    setNewAdminPassword("");
+    setError(null);
+    setResetModalOpen(true);
+    setLoadingAdmins(true);
+
+    try {
+      const res = await fetch(`/api/platform/societies/${soc.id}/admin-reset-password`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to load society admins");
+      }
+      setSocietyAdmins(data.admins || []);
+      if (data.admins && data.admins.length > 0) {
+        setSelectedAdminId(data.admins[0].id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load society admins");
+    } finally {
+      setLoadingAdmins(false);
+    }
+  }
+
+  async function handleResetAdminPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTargetSociety) return;
+    setError(null);
+    setLoading(true);
+
+    try {
+      const res = await fetch(
+        `/api/platform/societies/${resetTargetSociety.id}/admin-reset-password`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userId: selectedAdminId || undefined,
+            newPassword: newAdminPassword.trim() || undefined,
+          }),
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to reset admin password");
+      }
+
+      setResetModalOpen(false);
+      setRevealedCreds({
+        societyName: resetTargetSociety.name,
+        societyCode: resetTargetSociety.code,
+        adminFullName: data.admin.fullName,
+        adminEmail: data.admin.email,
+        initialPassword: data.temporaryPassword,
+        isReset: true,
+      });
+      setCredentialModalOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error resetting admin password");
     } finally {
       setLoading(false);
     }
@@ -273,13 +411,20 @@ export function SocietiesClient({
                 </div>
 
                 {/* Card Action */}
-                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/60">
+                <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/60 flex items-center gap-2">
+                  <button
+                    onClick={() => openResetModal(soc)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                    Reset Admin Key
+                  </button>
                   <button
                     onClick={() => openEditModal(soc)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
                   >
                     <Edit3 className="w-3.5 h-3.5 text-zinc-500" />
-                    Edit Society &amp; Quotas
+                    Edit
                   </button>
                 </div>
               </div>
@@ -363,13 +508,23 @@ export function SocietiesClient({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        onClick={() => openEditModal(soc)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors text-[11px] font-medium"
-                      >
-                        <Edit3 className="w-3 h-3 text-zinc-500" />
-                        Edit
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => openResetModal(soc)}
+                          title="Reset Society Admin Password"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors text-[11px] font-medium"
+                        >
+                          <KeyRound className="w-3 h-3 text-amber-500" />
+                          Reset Key
+                        </button>
+                        <button
+                          onClick={() => openEditModal(soc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors text-[11px] font-medium"
+                        >
+                          <Edit3 className="w-3 h-3 text-zinc-500" />
+                          Edit
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -644,6 +799,76 @@ export function SocietiesClient({
                 </span>
               </div>
 
+              {/* Initial Society Admin Profile Section */}
+              <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-900 dark:text-zinc-100">
+                    Initial Society Admin Profile
+                  </h3>
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Configure the primary administrative login for this society. If password is left empty, a secure temporary password will be auto-generated.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      Admin Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={adminFullName}
+                      onChange={(e) => setAdminFullName(e.target.value)}
+                      placeholder="e.g. Rajesh Sharma"
+                      className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      Admin Email (Login ID)
+                    </label>
+                    <input
+                      type="email"
+                      value={adminEmail}
+                      onChange={(e) => setAdminEmail(e.target.value)}
+                      placeholder="admin@greenvalley.com"
+                      className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      Admin Phone (Optional)
+                    </label>
+                    <input
+                      type="tel"
+                      value={adminPhone}
+                      onChange={(e) => setAdminPhone(e.target.value)}
+                      placeholder="9876543210"
+                      className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      Initial Password (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      placeholder="Leave blank to auto-generate"
+                      className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white font-mono focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                    />
+                    <p className="text-[10px] text-zinc-500 mt-0.5">Min. 6 chars, or leave empty</p>
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
                 <button
                   type="button"
@@ -662,6 +887,173 @@ export function SocietiesClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Society Admin Password Modal */}
+      {resetModalOpen && resetTargetSociety && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 sm:p-6 shadow-2xl text-zinc-900 dark:text-zinc-100">
+            <div className="flex items-center justify-between pb-3 border-b border-zinc-200 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-500" />
+                <h2 className="text-sm font-semibold text-zinc-950 dark:text-white">
+                  Reset Admin Password: <span className="font-mono text-xs">{resetTargetSociety.code}</span>
+                </h2>
+              </div>
+              <button
+                onClick={() => setResetModalOpen(false)}
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleResetAdminPassword} className="mt-4 space-y-4 text-xs">
+              {error && (
+                <div className="p-2.5 rounded-md border border-red-200 dark:border-red-500/20 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
+                  {error}
+                </div>
+              )}
+
+              {loadingAdmins ? (
+                <div className="py-6 flex items-center justify-center gap-2 text-zinc-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Loading society administrators...</span>
+                </div>
+              ) : societyAdmins.length === 0 ? (
+                <div className="p-3 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
+                  No active Society Admin account was found for {resetTargetSociety.name}.
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      Society Admin Account
+                    </label>
+                    {societyAdmins.length === 1 ? (
+                      <div className="px-3 py-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60">
+                        <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {societyAdmins[0].fullName}
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-500">
+                          {societyAdmins[0].email} &bull; {societyAdmins[0].roleName}
+                        </div>
+                      </div>
+                    ) : (
+                      <select
+                        value={selectedAdminId}
+                        onChange={(e) => setSelectedAdminId(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                      >
+                        {societyAdmins.map((adm) => (
+                          <option key={adm.id} value={adm.id}>
+                            {adm.fullName} ({adm.email})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
+                      New Password (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={newAdminPassword}
+                      onChange={(e) => setNewAdminPassword(e.target.value)}
+                      placeholder="Leave blank to auto-generate"
+                      className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white font-mono focus:ring-1 focus:ring-zinc-500 focus:outline-none"
+                    />
+                    <p className="text-[10px] text-zinc-500 mt-1">
+                      Min. 6 characters if specified. Resetting will immediately sign out any active sessions for this admin.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800/80">
+                <button
+                  type="button"
+                  onClick={() => setResetModalOpen(false)}
+                  className="w-full sm:w-auto px-3.5 py-2 rounded-md border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+                {societyAdmins.length > 0 && (
+                  <button
+                    type="submit"
+                    disabled={loading || loadingAdmins}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 font-medium hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors disabled:opacity-50"
+                  >
+                    {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+                    Reset Password
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reveal Initial Admin Credentials Modal */}
+      {credentialModalOpen && revealedCreds && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-950 dark:text-white">
+                  {revealedCreds.isReset ? "Society Admin Password Reset" : "Society Admin Credentials"}
+                </h3>
+                <p className="text-[11px] text-zinc-500">
+                  {revealedCreds.societyName} &bull; {revealedCreds.societyCode}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg text-xs bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-200 dark:border-amber-900">
+              Copy these administrator credentials now. For security, the {revealedCreds.isReset ? "new" : "initial"} password cannot be viewed again once this window is closed.
+            </div>
+
+            <div className="space-y-2.5 p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 text-xs font-mono">
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-400">Admin Name:</span>
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100">{revealedCreds.adminFullName}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-400">Login Email:</span>
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100">{revealedCreds.adminEmail}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-400">{revealedCreds.isReset ? "New Password:" : "Initial Password:"}</span>
+                <span className="font-bold text-emerald-600 dark:text-emerald-400 select-all">{revealedCreds.initialPassword}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                onClick={() => {
+                  const text = `Society Admin Login Credentials:\nSociety: ${revealedCreds.societyName} (${revealedCreds.societyCode})\nAdmin Name: ${revealedCreds.adminFullName}\nEmail: ${revealedCreds.adminEmail}\nInitial Password: ${revealedCreds.initialPassword}\nLogin URL: /login`;
+                  copyToClipboard(text);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? "Copied!" : "Copy Credentials"}</span>
+              </button>
+
+              <button
+                onClick={() => setCredentialModalOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

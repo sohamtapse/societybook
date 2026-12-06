@@ -96,3 +96,6 @@ export async function PATCH(
     return Response.json({ error: "Internal server error" }, { status: 500 });
   }
 }
+
+export const POST = PATCH;
+
