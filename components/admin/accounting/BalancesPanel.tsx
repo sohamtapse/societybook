@@ -1,21 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { AlertTriangle, CheckCircle2, Download, Wallet } from "lucide-react";
 import type { PanelProps } from "./AccountingClient";
 import { downloadCsv } from "./TrialBalancePanel";
 import {
   api,
+  errMsg,
   Card,
   EmptyState,
   ErrorBanner,
-  errMsg,
   Field,
   inputCls,
+  Loading,
   inr,
   numCls,
   paiseToString,
-  Spinner,
   TableWrap,
   tdCls,
   thCls,
@@ -57,6 +58,7 @@ const DIMS: Array<{ id: Dim; label: string; hint: string }> = [
 ];
 
 export function BalancesPanel({ data, goTo }: PanelProps) {
+  const toast = useToast();
   const current = data.financialYears.find((f) => f.isCurrent);
   const [dim, setDim] = useState<Dim>("flat");
   const [asOf, setAsOf] = useState(() => {
@@ -83,13 +85,16 @@ export function BalancesPanel({ data, goTo }: PanelProps) {
           setError(null);
         }
       } catch (e) {
-        if (!cancelled) setError(errMsg(e));
+        if (!cancelled) {
+          toastError(toast, e);
+          setError(errMsg(e));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [dim, asOf]);
+  }, [dim, asOf, toast]);
 
   // Net per party across its control accounts (e.g. dues minus advances for a flat)
   const net = useMemo(() => {
@@ -148,10 +153,8 @@ export function BalancesPanel({ data, goTo }: PanelProps) {
       </div>
       <p className="text-[11px] text-zinc-500 -mt-3">{meta.hint}</p>
 
-      <ErrorBanner message={error} />
-
       {rows === null ? (
-        <Spinner />
+        <Loading error={error} />
       ) : rows.length === 0 ? (
         <EmptyState icon={<Wallet className="w-10 h-10" />} title="No outstanding balances" hint={`Nothing ${meta.label.toLowerCase()} as of this date.`} />
       ) : (

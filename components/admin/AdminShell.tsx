@@ -18,6 +18,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { flashToast, toastError, useToast } from "@/components/ui/toast";
 
 interface AdminShellProps {
   children: React.ReactNode;
@@ -35,6 +36,7 @@ export function AdminShell({ children }: AdminShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
   const pathname = usePathname();
+  const toast = useToast();
 
   // Load current user context
   useEffect(() => {
@@ -72,7 +74,14 @@ export function AdminShell({ children }: AdminShellProps) {
   }, [mobileOpen]);
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    try {
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) throw new Error("Couldn't sign you out. Please try again.");
+    } catch (err) {
+      toastError(toast, err, "Couldn't sign you out. Please try again.");
+      return; // stay signed in so the user knows the session is still active
+    }
+    flashToast("success", "You have been signed out.");
     window.location.href = "/login";
   }
 

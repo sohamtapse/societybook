@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   Building2,
   Plus,
   Layers,
   Home,
-  CheckCircle2,
-  AlertCircle,
   Loader2,
   X,
 } from "lucide-react";
@@ -31,6 +30,7 @@ export function BuildingsClient({
 }: {
   initialBuildings: BuildingWithWings[];
 }) {
+  const toast = useToast();
   const [buildingsList, setBuildingsList] = useState<BuildingWithWings[]>(initialBuildings);
   const [addBuildingOpen, setAddBuildingOpen] = useState(false);
   const [addWingOpen, setAddWingOpen] = useState(false);
@@ -45,12 +45,10 @@ export function BuildingsClient({
   const [wingCode, setWingCode] = useState("");
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function handleCreateBuilding(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch("/api/admin/buildings", {
@@ -76,11 +74,12 @@ export function BuildingsClient({
         },
       ]);
 
+      toast.success(`Building ${data.building.name} added`);
       setAddBuildingOpen(false);
       setBldgName("");
       setBldgCode("");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create building");
+      toastError(toast, err, "Failed to create building");
     } finally {
       setLoading(false);
     }
@@ -89,12 +88,11 @@ export function BuildingsClient({
   async function handleCreateWing(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedBuildingId) {
-      setError("Please select a building");
+      toast.error("Please select a building");
       return;
     }
 
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch("/api/admin/wings", {
@@ -130,11 +128,12 @@ export function BuildingsClient({
         )
       );
 
+      toast.success(`Wing ${data.wing.name} added`);
       setAddWingOpen(false);
       setWingName("");
       setWingCode("");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create wing");
+      toastError(toast, err, "Failed to create wing");
     } finally {
       setLoading(false);
     }
@@ -158,7 +157,6 @@ export function BuildingsClient({
         <div className="flex items-center gap-2.5">
           <button
             onClick={() => {
-              setError(null);
               setSelectedBuildingId(buildingsList[0]?.id || "");
               setAddWingOpen(true);
             }}
@@ -171,7 +169,6 @@ export function BuildingsClient({
 
           <button
             onClick={() => {
-              setError(null);
               setAddBuildingOpen(true);
             }}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
@@ -254,7 +251,6 @@ export function BuildingsClient({
               <button
                 onClick={() => {
                   setSelectedBuildingId(bldg.id);
-                  setError(null);
                   setAddWingOpen(true);
                 }}
                 className="w-full py-2 rounded-lg text-xs font-semibold border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
@@ -284,12 +280,6 @@ export function BuildingsClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleCreateBuilding} className="space-y-3">
               <div>
@@ -364,12 +354,6 @@ export function BuildingsClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleCreateWing} className="space-y-3">
               <div>

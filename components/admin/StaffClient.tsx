@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   Users,
   Shield,
   Plus,
   KeyRound,
-  CheckCircle2,
-  AlertCircle,
   Copy,
   Check,
   Loader2,
@@ -65,6 +64,7 @@ export function StaffClient({
   residentsList?: ResidentOption[];
   maxUsersAllowed: number;
 }) {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<"users" | "roles">("users");
   const [staffList, setStaffList] = useState<StaffUser[]>(initialStaff);
   const [rolesList, setRolesList] = useState<SocietyRoleItem[]>(initialRoles);
@@ -103,7 +103,6 @@ export function StaffClient({
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   async function copyToClipboard(text: string) {
@@ -128,7 +127,6 @@ export function StaffClient({
   function openResetModal(user: StaffUser) {
     setResetTargetUser(user);
     setResetNewPassword("");
-    setError(null);
     setResetModalOpen(true);
   }
 
@@ -136,7 +134,6 @@ export function StaffClient({
     e.preventDefault();
     if (!resetTargetUser) return;
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch(`/api/admin/staff/${resetTargetUser.id}/reset-password`, {
@@ -159,7 +156,7 @@ export function StaffClient({
       });
       setCredentialModalOpen(true);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to reset password");
+      toastError(toast, err, "Failed to reset password");
     } finally {
       setLoading(false);
     }
@@ -169,7 +166,6 @@ export function StaffClient({
   async function handleAddStaff(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch("/api/admin/staff", {
@@ -210,6 +206,7 @@ export function StaffClient({
         ...prev,
       ]);
 
+      toast.success(`${data.user.fullName} added to staff`);
       setAddStaffOpen(false);
       setSelectedResidentId("");
       setStaffName("");
@@ -228,7 +225,7 @@ export function StaffClient({
         setCredentialModalOpen(true);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to add staff");
+      toastError(toast, err, "Failed to add staff");
     } finally {
       setLoading(false);
     }
@@ -238,7 +235,6 @@ export function StaffClient({
   async function handleCreateRole(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch("/api/admin/roles", {
@@ -254,11 +250,12 @@ export function StaffClient({
       if (!res.ok) throw new Error(data.error || "Failed to create role");
 
       setRolesList((prev) => [...prev, data.role]);
+      toast.success("Role created");
       setAddRoleOpen(false);
       setRoleName("");
       setRoleDesc("");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create role");
+      toastError(toast, err, "Failed to create role");
     } finally {
       setLoading(false);
     }
@@ -267,7 +264,6 @@ export function StaffClient({
   // 3. Open Configure Permissions Modal
   async function openPermissionsModal(role: SocietyRoleItem) {
     setSelectedRole(role);
-    setError(null);
     setLoading(true);
 
     try {
@@ -290,7 +286,6 @@ export function StaffClient({
     if (!selectedRole) return;
 
     setLoading(true);
-    setError(null);
 
     try {
       const res = await fetch(`/api/admin/roles/${selectedRole.id}/permissions`, {
@@ -302,10 +297,11 @@ export function StaffClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to update permissions");
 
+      toast.success("Permissions updated");
       setPermModalOpen(false);
       setSelectedRole(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to save permissions");
+      toastError(toast, err, "Failed to save permissions");
     } finally {
       setLoading(false);
     }
@@ -328,7 +324,6 @@ export function StaffClient({
           {activeTab === "users" ? (
             <button
               onClick={() => {
-                setError(null);
                 setAddStaffOpen(true);
               }}
               disabled={staffList.length >= maxUsersAllowed}
@@ -340,7 +335,6 @@ export function StaffClient({
           ) : (
             <button
               onClick={() => {
-                setError(null);
                 setAddRoleOpen(true);
               }}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
@@ -599,12 +593,6 @@ export function StaffClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleAddStaff} className="space-y-3">
               {residentsList.length > 0 && (
@@ -740,12 +728,6 @@ export function StaffClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleCreateRole} className="space-y-3">
               <div>
@@ -817,12 +799,6 @@ export function StaffClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleSavePermissions} className="flex-1 flex flex-col min-h-0 space-y-3">
               <div className="flex-1 overflow-y-auto space-y-2 pr-1">
@@ -956,12 +932,6 @@ export function StaffClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleResetStaffPassword} className="space-y-3">
               <div className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 text-xs">

@@ -2,25 +2,25 @@
 
 import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { Building2, ArrowRight, Loader2, AlertTriangle } from "lucide-react";
+import { Building2, ArrowRight, Loader2 } from "lucide-react";
+import { flashToast, toastError, useToast } from "@/components/ui/toast";
 
 function LoginForm() {
   const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [societyId, setSocietyId] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const toast = useToast();
 
   useEffect(() => {
     if (searchParams.get("suspended") === "1") {
-      setError("This society is currently suspended. Access is disabled.");
+      toast.error("This society is currently suspended. Access is disabled.");
     }
-  }, [searchParams]);
+  }, [searchParams, toast]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
     setLoading(true);
 
     try {
@@ -40,9 +40,10 @@ function LoginForm() {
         throw new Error(data.error || "Authentication failed");
       }
 
+      flashToast("success", "Signed in successfully. Welcome back!");
       window.location.href = "/admin";
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to sign in");
+      toastError(toast, err, "Unable to sign in");
     } finally {
       setLoading(false);
     }
@@ -53,12 +54,6 @@ function LoginForm() {
       onSubmit={handleSubmit}
       className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-md p-6 shadow-2xl space-y-4"
     >
-      {error && (
-        <div className="p-3 rounded-lg border border-red-500/20 bg-red-500/10 text-xs text-red-400 font-medium flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-          <span>{error}</span>
-        </div>
-      )}
 
       <div>
         <label className="block text-xs font-medium text-zinc-300 mb-1.5">

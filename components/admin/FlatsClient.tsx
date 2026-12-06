@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
+import { useConfirm } from "@/components/ui/confirm";
 import {
   Home,
   Plus,
@@ -12,7 +14,6 @@ import {
   Search,
   Filter,
   CheckCircle2,
-  AlertCircle,
   Copy,
   Check,
   Loader2,
@@ -72,6 +73,8 @@ export function FlatsClient({
   canManagePortal?: boolean;
   canManageOccupancy?: boolean;
 }) {
+  const toast = useToast();
+  const askConfirm = useConfirm();
   const [flats, setFlats] = useState<FlatRecord[]>(initialFlats);
   const [search, setSearch] = useState("");
   const [wingFilter, setWingFilter] = useState("all");
@@ -121,7 +124,6 @@ export function FlatsClient({
 
   // Loading & Feedback
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Bulk upload file
@@ -178,7 +180,6 @@ export function FlatsClient({
   async function handleCreateFlat(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
 
     try {
       // Step A: Create flat & auto-provision portal account
@@ -252,6 +253,7 @@ export function FlatsClient({
       };
 
       setFlats((prev) => [createdRow, ...prev]);
+      toast.success(`Flat ${data.flat.flatNumber} added`);
       setAddModalOpen(false);
 
       // Reset form
@@ -273,7 +275,7 @@ export function FlatsClient({
         setCredentialModalOpen(true);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create flat");
+      toastError(toast, err, "Failed to create flat");
     } finally {
       setLoading(false);
     }
@@ -283,12 +285,11 @@ export function FlatsClient({
   async function handleBulkImport(e: React.FormEvent) {
     e.preventDefault();
     if (!importFile) {
-      setError("Please select an Excel (.xlsx) or CSV file");
+      toast.error("Please select an Excel (.xlsx) or CSV file");
       return;
     }
 
     setLoading(true);
-    setError(null);
     setImportResultMsg(null);
 
     try {
@@ -313,7 +314,7 @@ export function FlatsClient({
         setFlats(flatsData.flats);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Import failed");
+      toastError(toast, err, "Import failed");
     } finally {
       setLoading(false);
     }
@@ -325,7 +326,6 @@ export function FlatsClient({
     if (!selectedFlat) return;
 
     setLoading(true);
-    setError(null);
 
     try {
       // Create resident
@@ -370,13 +370,14 @@ export function FlatsClient({
         )
       );
 
+      toast.success("Owner updated");
       setOwnerModalOpen(false);
       setSelectedFlat(null);
       setAssignOwnerName("");
       setAssignOwnerPhone("");
       setAssignOwnerEmail("");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to update owner");
+      toastError(toast, err, "Failed to update owner");
     } finally {
       setLoading(false);
     }
@@ -384,9 +385,13 @@ export function FlatsClient({
 
   // 4. Vacate Flat
   async function handleVacateFlat(flat: FlatRecord) {
-    if (!confirm(`Are you sure you want to vacate Flat ${flat.flatNumber}? This will remove the owner assignment.`)) {
-      return;
-    }
+    const ok = await askConfirm({
+      title: `Vacate Flat ${flat.flatNumber}?`,
+      message: "This removes the current owner assignment. The flat will be marked vacant.",
+      confirmLabel: "Vacate flat",
+      tone: "danger",
+    });
+    if (!ok) return;
 
     try {
       // Find flat details to get occupancyId
@@ -406,16 +411,21 @@ export function FlatsClient({
             : f
         )
       );
+      toast.success(`Flat ${flat.flatNumber} marked vacant`);
     } catch (err) {
-      alert("Failed to vacate flat: " + (err instanceof Error ? err.message : "Error"));
+      toastError(toast, err, "Failed to vacate flat");
     }
   }
 
   // 5. Reset Flat Portal Password
   async function handleResetPassword(flat: FlatRecord) {
-    if (!confirm(`Reset portal login password for Flat ${flat.flatNumber}? All active sessions will be signed out.`)) {
-      return;
-    }
+    const ok = await askConfirm({
+      title: `Reset password for Flat ${flat.flatNumber}?`,
+      message: "A new temporary password will be generated and all active sessions for this flat will be signed out.",
+      confirmLabel: "Reset password",
+      tone: "danger",
+    });
+    if (!ok) return;
 
     try {
       const res = await fetch(`/api/admin/flats/${flat.id}/portal/reset-password`, {
@@ -432,7 +442,7 @@ export function FlatsClient({
       });
       setCredentialModalOpen(true);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Password reset failed");
+      toastError(toast, err, "Password reset failed");
     }
   }
 
@@ -452,7 +462,7 @@ export function FlatsClient({
         prev.map((f) => (f.id === flat.id ? { ...f, portalStatus: nextStatus } : f))
       );
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to toggle portal status");
+      toastError(toast, err, "Failed to toggle portal status");
     }
   }
 
@@ -473,7 +483,6 @@ export function FlatsClient({
           <div className="flex items-center gap-2.5">
             <button
               onClick={() => {
-                setError(null);
                 setImportFile(null);
                 setImportResultMsg(null);
                 setBulkCredsList([]);
@@ -487,7 +496,6 @@ export function FlatsClient({
 
             <button
               onClick={() => {
-                setError(null);
                 setAddModalOpen(true);
               }}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-semibold shadow-xs transition-colors cursor-pointer"
@@ -926,12 +934,6 @@ export function FlatsClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleCreateFlat} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
@@ -1098,12 +1100,6 @@ export function FlatsClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             {importResultMsg && (
               <div className="p-3 rounded-lg text-xs bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2">
@@ -1228,12 +1224,6 @@ export function FlatsClient({
               </button>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
 
             <form onSubmit={handleAssignOwner} className="space-y-3">
               <div>

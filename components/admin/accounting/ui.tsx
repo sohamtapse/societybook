@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
+import { flashToast } from "@/components/ui/toast";
 import type { ReactNode } from "react";
 
 // ------------------------------------------------------------------ shared types
@@ -91,6 +92,7 @@ export async function api<T = Record<string, unknown>>(
   if (res.status === 401) {
     // Hard navigation on purpose (see commit a933d0d): drops all client state so nothing
     // from an expired session can leak into the next login.
+    flashToast("warning", "Your session has expired. Please sign in again.");
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = "/login";
   }
@@ -310,6 +312,21 @@ export function Spinner({ label = "Loading…" }: { label?: string }) {
   return (
     <div className="flex items-center gap-2 text-xs text-zinc-500 p-6 justify-center">
       <Loader2 className="w-4 h-4 animate-spin" /> {label}
+    </div>
+  );
+}
+
+/** Spinner while loading; if the load failed (error set), say so instead of spinning forever. */
+export function Loading({ error }: { error?: string | null }) {
+  if (!error) return <Spinner />;
+  return (
+    <div className="flex flex-col items-center gap-3 p-8 text-center rounded-2xl border border-dashed border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/20">
+      <AlertCircle className="w-6 h-6 text-red-500" />
+      <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Couldn&apos;t load this section</div>
+      <div className="text-xs text-zinc-500 max-w-md">{error}</div>
+      <Button variant="secondary" onClick={() => window.location.reload()}>
+        Reload page
+      </Button>
     </div>
   );
 }

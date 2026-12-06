@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   CalendarPlus,
   CheckCircle2,
@@ -18,13 +19,10 @@ import {
   Badge,
   Button,
   Card,
-  ErrorBanner,
-  errMsg,
   Field,
   fmtDate,
   inputCls,
   Modal,
-  SuccessBanner,
   todayIso,
   type FinancialYear,
   type Period,
@@ -56,18 +54,18 @@ export function OverviewPanel({ data, perms, refresh, goTo }: PanelProps) {
 
 // ------------------------------------------------------------------ first-time setup
 function FirstTimeSetup({ canSetup, refresh }: { canSetup: boolean; refresh: PanelProps["refresh"] }) {
+  const toast = useToast();
   const [startYear, setStartYear] = useState(currentFyStartYear());
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function run() {
     setLoading(true);
-    setError(null);
     try {
       await api("/api/admin/accounting/setup", { method: "POST", body: { startYear } });
+      toast.success("Accounting is set up. Your chart of accounts and first financial year are ready.");
       await refresh();
     } catch (e) {
-      setError(errMsg(e));
+      toastError(toast, e);
     } finally {
       setLoading(false);
     }
@@ -92,7 +90,6 @@ function FirstTimeSetup({ canSetup, refresh }: { canSetup: boolean; refresh: Pan
           </div>
           {canSetup ? (
             <>
-              <ErrorBanner message={error} />
               <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                 <div className="sm:w-56">
                   <Field label="First financial year">
@@ -128,8 +125,8 @@ function FirstTimeSetup({ canSetup, refresh }: { canSetup: boolean; refresh: Pan
 
 // ------------------------------------------------------------------ set-up overview
 function SetUpOverview({ data, perms, refresh, goTo }: Omit<PanelProps, "flats">) {
+  const toast = useToast();
   const [health, setHealth] = useState<Health | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
 
   useEffect(() => {
@@ -158,13 +155,13 @@ function SetUpOverview({ data, perms, refresh, goTo }: Omit<PanelProps, "flats">
           });
         }
       } catch (e) {
-        if (!cancelled) setHealthError(errMsg(e));
+        if (!cancelled) toastError(toast, e);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [toast]);
 
   const postable = data.accounts.filter((a) => !a.isGroup && a.isActive).length;
 
@@ -187,7 +184,6 @@ function SetUpOverview({ data, perms, refresh, goTo }: Omit<PanelProps, "flats">
           badText={health ? `${health.unreconciled} mismatch(es)` : ""}
         />
       </div>
-      <ErrorBanner message={healthError} />
 
       {/* quick actions */}
       <div className="flex flex-wrap gap-2">
@@ -287,18 +283,18 @@ function FinancialYearCard({
   perms: PanelProps["perms"];
   refresh: PanelProps["refresh"];
 }) {
+  const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Period | null>(null);
 
   async function toggleLock(p: Period) {
     setBusy(p.id);
-    setError(null);
     try {
       await api(`/api/admin/accounting/periods/${p.id}/lock`, { method: "POST", body: { locked: !p.isLocked } });
+      toast.success(p.isLocked ? `Unlocked ${p.name}` : `Locked ${p.name}`);
       await refresh(["financialYears"]);
     } catch (e) {
-      setError(errMsg(e));
+      toastError(toast, e);
     } finally {
       setBusy(null);
       setConfirm(null);
@@ -307,12 +303,12 @@ function FinancialYearCard({
 
   async function makeCurrent() {
     setBusy("current");
-    setError(null);
     try {
       await api(`/api/admin/accounting/financial-years/${fy.id}`, { method: "PATCH", body: { isCurrent: true } });
+      toast.success(`FY ${fy.label} is now the current year`);
       await refresh(["financialYears"]);
     } catch (e) {
-      setError(errMsg(e));
+      toastError(toast, e);
     } finally {
       setBusy(null);
     }
@@ -342,7 +338,6 @@ function FinancialYearCard({
           </Button>
         )}
       </div>
-      <ErrorBanner message={error} />
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {fy.periods.map((p) => {
           const isNow = p.startDate <= today && today <= p.endDate;
@@ -411,26 +406,24 @@ function AddFinancialYearModal({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const toast = useToast();
   const latestStart = existing.reduce((m, f) => Math.max(m, Number(f.startDate.slice(0, 4))), 0);
   const [startYear, setStartYear] = useState(latestStart ? latestStart + 1 : currentFyStartYear());
   const [makeCurrent, setMakeCurrent] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [ok, setOk] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       const r = await api<{ financialYear: FinancialYear }>("/api/admin/accounting/financial-years", {
         method: "POST",
         body: { startYear, makeCurrent },
       });
-      setOk(`Created FY ${r.financialYear.label}`);
+      toast.success(`Created FY ${r.financialYear.label}`);
       await onDone();
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -439,8 +432,6 @@ function AddFinancialYearModal({
   return (
     <Modal title="Add financial year" icon={<CalendarPlus className="w-5 h-5 text-emerald-600" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
-        <ErrorBanner message={error} />
-        <SuccessBanner message={ok} />
         <Field label="Starts in year" hint="Uses the financial-year start month from Society Settings (default 1 April).">
           <input
             type="number"

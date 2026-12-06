@@ -1,14 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { FolderTree, ListTree, Pencil, Plus, Search, Shield } from "lucide-react";
 import type { PanelProps } from "./AccountingClient";
 import {
   api,
   Badge,
   Button,
-  ErrorBanner,
-  errMsg,
   Field,
   inputCls,
   Modal,
@@ -192,6 +191,7 @@ function AddAccountModal({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const toast = useToast();
   const [form, setForm] = useState({
     code: "",
     name: "",
@@ -201,14 +201,12 @@ function AddAccountModal({
     tracks: "" as "" | "flat" | "vendor" | "fund",
   });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const groups = accounts.filter((a) => a.isGroup && a.isActive && a.accountType === form.accountType);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       await api("/api/admin/accounting/accounts", {
         method: "POST",
@@ -223,9 +221,10 @@ function AddAccountModal({
           requiresFund: !form.isGroup && form.tracks === "fund",
         },
       });
+      toast.success(`Account ${form.code.trim()} added`);
       await onDone();
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -234,7 +233,6 @@ function AddAccountModal({
   return (
     <Modal title="Add account" icon={<ListTree className="w-5 h-5 text-emerald-600" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
-        <ErrorBanner message={error} />
         <div className="grid grid-cols-[110px_1fr] gap-3">
           <Field label="Code *">
             <input
@@ -317,24 +315,24 @@ function EditAccountModal({
   onClose: () => void;
   onDone: () => Promise<void>;
 }) {
+  const toast = useToast();
   const [name, setName] = useState(account.name);
   const [isActive, setIsActive] = useState(account.isActive);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       const body: Record<string, unknown> = {};
       if (name.trim() !== account.name) body.name = name.trim();
       if (isActive !== account.isActive) body.isActive = isActive;
       if (Object.keys(body).length === 0) return onClose();
       await api(`/api/admin/accounting/accounts/${account.id}`, { method: "PATCH", body });
+      toast.success("Account updated");
       await onDone();
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -343,7 +341,6 @@ function EditAccountModal({
   return (
     <Modal title={`Edit ${account.code}`} icon={<Pencil className="w-5 h-5 text-emerald-600" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
-        <ErrorBanner message={error} />
         <Field label="Name">
           <input required maxLength={255} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>

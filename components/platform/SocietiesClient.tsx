@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   Building2,
   Plus,
@@ -48,13 +49,13 @@ export function SocietiesClient({
   initialSocieties: SocietyRow[];
   availablePlans: PlanOption[];
 }) {
+  const toast = useToast();
   const [societies, setSocieties] = useState<SocietyRow[]>(initialSocieties);
   const [modalOpen, setModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingSociety, setEditingSociety] = useState<SocietyRow | null>(null);
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   // Create Form inputs
   const [code, setCode] = useState("");
@@ -124,13 +125,11 @@ export function SocietiesClient({
         ? new Date(soc.subExpiresAt).toISOString().split("T")[0]
         : ""
     );
-    setError(null);
     setEditModalOpen(true);
   }
 
   async function handleCreateSociety(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
     setLoading(true);
 
     try {
@@ -185,6 +184,7 @@ export function SocietiesClient({
       setAdminEmail("");
       setAdminPhone("");
       setAdminPassword("");
+      toast.success(`Society ${data.society.name} created`);
       setModalOpen(false);
 
       if (data.initialPassword && data.admin) {
@@ -198,7 +198,7 @@ export function SocietiesClient({
         setCredentialModalOpen(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error creating society");
+      toastError(toast, err, "Error creating society");
     } finally {
       setLoading(false);
     }
@@ -207,8 +207,6 @@ export function SocietiesClient({
   async function handleUpdateSociety(e: React.FormEvent) {
     e.preventDefault();
     if (!editingSociety) return;
-
-    setError(null);
     setLoading(true);
 
     try {
@@ -246,10 +244,11 @@ export function SocietiesClient({
         )
       );
 
+      toast.success("Society updated");
       setEditModalOpen(false);
       setEditingSociety(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error updating society");
+      toastError(toast, err, "Error updating society");
     } finally {
       setLoading(false);
     }
@@ -260,7 +259,6 @@ export function SocietiesClient({
     setSocietyAdmins([]);
     setSelectedAdminId("");
     setNewAdminPassword("");
-    setError(null);
     setResetModalOpen(true);
     setLoadingAdmins(true);
 
@@ -275,7 +273,7 @@ export function SocietiesClient({
         setSelectedAdminId(data.admins[0].id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load society admins");
+      toastError(toast, err, "Unable to load society admins");
     } finally {
       setLoadingAdmins(false);
     }
@@ -284,7 +282,6 @@ export function SocietiesClient({
   async function handleResetAdminPassword(e: React.FormEvent) {
     e.preventDefault();
     if (!resetTargetSociety) return;
-    setError(null);
     setLoading(true);
 
     try {
@@ -316,7 +313,7 @@ export function SocietiesClient({
       });
       setCredentialModalOpen(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error resetting admin password");
+      toastError(toast, err, "Error resetting admin password");
     } finally {
       setLoading(false);
     }
@@ -554,11 +551,6 @@ export function SocietiesClient({
             </div>
 
             <form onSubmit={handleUpdateSociety} className="mt-4 space-y-4 text-xs">
-              {error && (
-                <div className="p-2.5 rounded-md border border-red-200 dark:border-red-500/20 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
-                  {error}
-                </div>
-              )}
 
               <div>
                 <label className="block text-zinc-700 dark:text-zinc-400 mb-1 font-medium">
@@ -686,11 +678,6 @@ export function SocietiesClient({
             </div>
 
             <form onSubmit={handleCreateSociety} className="mt-4 space-y-4 text-xs">
-              {error && (
-                <div className="p-2.5 rounded-md border border-red-200 dark:border-red-500/20 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
-                  {error}
-                </div>
-              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -911,11 +898,6 @@ export function SocietiesClient({
             </div>
 
             <form onSubmit={handleResetAdminPassword} className="mt-4 space-y-4 text-xs">
-              {error && (
-                <div className="p-2.5 rounded-md border border-red-200 dark:border-red-500/20 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 font-medium">
-                  {error}
-                </div>
-              )}
 
               {loadingAdmins ? (
                 <div className="py-6 flex items-center justify-center gap-2 text-zinc-500">

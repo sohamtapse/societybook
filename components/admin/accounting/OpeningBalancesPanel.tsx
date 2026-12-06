@@ -1,23 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { AlertTriangle, CheckCircle2, Landmark, Plus, Trash2 } from "lucide-react";
 import type { PanelProps } from "./AccountingClient";
 import { AccountSelect } from "./JournalsPanel";
 import {
   api,
+  errMsg,
   Button,
   Card,
   dimensionOf,
-  ErrorBanner,
-  errMsg,
   Field,
   fmtDate,
   inputCls,
+  Loading,
   inr,
   paiseToString,
-  Spinner,
-  SuccessBanner,
   toPaise,
 } from "./ui";
 
@@ -39,6 +38,7 @@ const row = (): Row => ({ key: ++k, partyId: "", amount: "" });
 const grow = (side: "debit" | "credit" = "debit"): GenericRow => ({ key: ++k, accountId: "", dimId: "", side, amount: "" });
 
 export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
+  const toast = useToast();
   const years = [...data.financialYears].sort((a, b) => a.startDate.localeCompare(b.startDate));
   const [fyId, setFyId] = useState(years[0]?.id ?? "");
   const fy = years.find((y) => y.id === fyId);
@@ -52,7 +52,6 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
   const [autoBalance, setAutoBalance] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -65,13 +64,16 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
         );
         if (!cancelled) setExisting(r.entries);
       } catch (e) {
-        if (!cancelled) setError(errMsg(e));
+        if (!cancelled) {
+          toastError(toast, e);
+          setError(errMsg(e));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [fyId, reloadKey]);
+  }, [fyId, reloadKey, toast]);
 
   const active = existing?.find((e) => e.status === "posted");
   const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
@@ -101,7 +103,6 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
 
   async function submit() {
     setLoading(true);
-    setError(null);
     try {
       const keep = (rs: Row[]) => rs.filter((r) => r.partyId && (toPaise(r.amount) ?? BigInt(0)) > BigInt(0));
       const r = await api<{ entry: { voucherNumber: string }; adjustment: string | null }>(
@@ -128,7 +129,7 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
           },
         }
       );
-      setDone(
+      toast.success(
         `Posted ${r.entry.voucherNumber}` + (r.adjustment ? `. Difference ${r.adjustment} went to Opening Balance Adjustment.` : ".")
       );
       setGeneral([grow("debit")]);
@@ -138,13 +139,13 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
       setFundBal([]);
       setReloadKey((x) => x + 1);
     } catch (e) {
-      setError(errMsg(e));
+      toastError(toast, e);
     } finally {
       setLoading(false);
     }
   }
 
-  if (!fy) return <Spinner />;
+  if (!fy) return <Loading error={error} />;
 
   return (
     <div className="space-y-5 max-w-4xl">
@@ -156,7 +157,6 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
               value={fyId}
               onChange={(e) => {
                 setExisting(null);
-                setDone(null);
                 setFyId(e.target.value);
               }}
             >
@@ -173,11 +173,8 @@ export function OpeningBalancesPanel({ data, flats, perms, goTo }: PanelProps) {
         </p>
       </div>
 
-      <SuccessBanner message={done} />
-      <ErrorBanner message={error} />
-
       {existing === null ? (
-        <Spinner />
+        <Loading error={error} />
       ) : active ? (
         <Card className="p-4 text-xs space-y-2">
           <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-400">

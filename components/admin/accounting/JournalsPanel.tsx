@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   ChevronDown,
   ChevronRight,
@@ -15,23 +16,21 @@ import {
 import type { PanelProps } from "./AccountingClient";
 import {
   api,
+  errMsg,
   Badge,
   Button,
   Card,
   dimensionOf,
   EmptyState,
-  ErrorBanner,
-  errMsg,
   Field,
   fmtDate,
   inputCls,
+  Loading,
   inr,
   Modal,
   numCls,
   paiseToString,
   postable,
-  Spinner,
-  SuccessBanner,
   TableWrap,
   tdCls,
   thCls,
@@ -80,6 +79,7 @@ const SOURCE_LABEL: Record<string, string> = {
 const PAGE = 25;
 
 export function JournalsPanel({ data, flats, perms }: PanelProps) {
+  const toast = useToast();
   const [filters, setFilters] = useState({ from: "", to: "", sourceType: "", status: "" });
   const [applied, setApplied] = useState(filters);
   const [offset, setOffset] = useState(0);
@@ -89,7 +89,6 @@ export function JournalsPanel({ data, flats, perms }: PanelProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [newOpen, setNewOpen] = useState(false);
   const [reversing, setReversing] = useState<RegisterEntry | null>(null);
-  const [flash, setFlash] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   const names = useMemo(
@@ -114,13 +113,16 @@ export function JournalsPanel({ data, flats, perms }: PanelProps) {
           setError(null);
         }
       } catch (e) {
-        if (!cancelled) setError(errMsg(e));
+        if (!cancelled) {
+          toastError(toast, e);
+          setError(errMsg(e));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [applied, offset, reloadKey]);
+  }, [applied, offset, reloadKey, toast]);
 
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -190,11 +192,8 @@ export function JournalsPanel({ data, flats, perms }: PanelProps) {
         )}
       </div>
 
-      <SuccessBanner message={flash} />
-      <ErrorBanner message={error} />
-
       {rows === null ? (
-        <Spinner />
+        <Loading error={error} />
       ) : rows.length === 0 ? (
         <EmptyState
           icon={<ScrollText className="w-10 h-10" />}
@@ -319,7 +318,7 @@ export function JournalsPanel({ data, flats, perms }: PanelProps) {
           onClose={() => setNewOpen(false)}
           onPosted={(voucher) => {
             setNewOpen(false);
-            setFlash(`Posted ${voucher}`);
+            toast.success(`Posted ${voucher}`);
             setOffset(0);
             reload();
           }}
@@ -331,7 +330,7 @@ export function JournalsPanel({ data, flats, perms }: PanelProps) {
           onClose={() => setReversing(null)}
           onDone={(voucher) => {
             setReversing(null);
-            setFlash(`Reversed ${reversing.voucherNumber} with ${voucher}`);
+            toast.success(`Reversed ${reversing.voucherNumber} with ${voucher}`);
             reload();
           }}
         />
@@ -406,11 +405,11 @@ function NewJournalModal({
   onClose: () => void;
   onPosted: (voucher: string) => void;
 }) {
+  const toast = useToast();
   const [entryDate, setEntryDate] = useState(todayIso());
   const [description, setDescription] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([blank(), blank()]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   // One key per form: a double-click or network retry can never post twice.
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
@@ -456,7 +455,6 @@ function NewJournalModal({
     e.preventDefault();
     if (!canSubmit) return;
     setLoading(true);
-    setError(null);
     try {
       const r = await api<{ entry: { voucherNumber: string } }>("/api/admin/accounting/journals", {
         method: "POST",
@@ -480,7 +478,7 @@ function NewJournalModal({
       });
       onPosted(r.entry.voucherNumber);
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -498,7 +496,6 @@ function NewJournalModal({
   return (
     <Modal title="New journal entry" icon={<ScrollText className="w-5 h-5 text-emerald-600" />} onClose={onClose} wide>
       <form onSubmit={submit} className="space-y-4">
-        <ErrorBanner message={error} />
         <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-3">
           <Field label="Date *">
             <input type="date" required className={inputCls} value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
@@ -655,16 +652,15 @@ function ReverseModal({
   onClose: () => void;
   onDone: (voucher: string) => void;
 }) {
+  const toast = useToast();
   const today = todayIso();
   const [reason, setReason] = useState("");
   const [reversalDate, setReversalDate] = useState(today >= entry.entryDate ? today : entry.entryDate);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       const r = await api<{ reversal: { voucherNumber: string } }>(
         `/api/admin/accounting/journals/${entry.id}/reverse`,
@@ -672,7 +668,7 @@ function ReverseModal({
       );
       onDone(r.reversal.voucherNumber);
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -691,7 +687,6 @@ function ReverseModal({
             {fmtDate(entry.entryDate)} · {inr(entry.total)}
           </div>
         </Card>
-        <ErrorBanner message={error} />
         <Field label="Reason *">
           <input
             required

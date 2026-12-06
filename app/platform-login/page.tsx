@@ -2,16 +2,16 @@
 
 import { useState } from "react";
 import { ShieldCheck, ArrowRight, Loader2 } from "lucide-react";
+import { flashToast, toastError, useToast } from "@/components/ui/toast";
 
 export default function PlatformLoginPage() {
   const [email, setEmail] = useState("superadmin@societybook.internal");
   const [password, setPassword] = useState("SuperAdmin@Secure2026!");
-  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const toast = useToast();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
     setLoading(true);
 
     try {
@@ -30,9 +30,10 @@ export default function PlatformLoginPage() {
         throw new Error(data.error || "Authentication failed");
       }
 
+      flashToast("success", "Signed in successfully. Welcome back!");
       window.location.href = "/platform";
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to sign in as operator");
+      toastError(toast, err, "Unable to sign in as operator");
     } finally {
       setLoading(false);
     }
@@ -61,11 +62,6 @@ export default function PlatformLoginPage() {
           onSubmit={handleSubmit}
           className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-md p-6 shadow-2xl space-y-4"
         >
-          {error && (
-            <div className="p-3 rounded-lg border border-red-500/20 bg-red-500/10 text-xs text-red-400 font-medium">
-              {error}
-            </div>
-          )}
 
           <div>
             <label className="block text-xs font-medium text-zinc-300 mb-1.5">

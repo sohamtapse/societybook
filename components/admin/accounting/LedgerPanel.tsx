@@ -1,24 +1,24 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { BookOpen, Download, Search } from "lucide-react";
 import type { LedgerJump, PanelProps } from "./AccountingClient";
 import { AccountSelect } from "./JournalsPanel";
 import { downloadCsv } from "./TrialBalancePanel";
 import {
   api,
+  errMsg,
   Badge,
   Button,
   Card,
   EmptyState,
-  ErrorBanner,
-  errMsg,
   Field,
   fmtDate,
   inputCls,
+  Loading,
   inr,
   numCls,
-  Spinner,
   TableWrap,
   tdCls,
   thCls,
@@ -57,6 +57,7 @@ const KINDS: Array<{ id: Kind; label: string }> = [
 ];
 
 export function LedgerPanel({ data, flats, jump }: PanelProps & { jump: LedgerJump | null }) {
+  const toast = useToast();
   const current = data.financialYears.find((f) => f.isCurrent);
   const [kind, setKind] = useState<Kind>(jump?.kind ?? "account");
   const [entityId, setEntityId] = useState(jump?.id ?? "");
@@ -92,7 +93,10 @@ export function LedgerPanel({ data, flats, jump }: PanelProps & { jump: LedgerJu
           setError(null);
         }
       } catch (e) {
-        if (!cancelled) setError(errMsg(e));
+        if (!cancelled) {
+          toastError(toast, e);
+          setError(errMsg(e));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -100,7 +104,7 @@ export function LedgerPanel({ data, flats, jump }: PanelProps & { jump: LedgerJu
     return () => {
       cancelled = true;
     };
-  }, [query]);
+  }, [query, toast]);
 
   const entityName = useMemo(() => {
     if (!query) return "";
@@ -193,8 +197,6 @@ export function LedgerPanel({ data, flats, jump }: PanelProps & { jump: LedgerJu
         </Button>
       </form>
 
-      <ErrorBanner message={error} />
-
       {!query ? (
         <EmptyState
           icon={<BookOpen className="w-10 h-10" />}
@@ -202,7 +204,7 @@ export function LedgerPanel({ data, flats, jump }: PanelProps & { jump: LedgerJu
           hint="General ledger by account, or a flat-, vendor- or fund-wise statement."
         />
       ) : !stmt ? (
-        <Spinner />
+        <Loading error={error} />
       ) : (
         <div className={`space-y-3 ${loading ? "opacity-60" : ""}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">

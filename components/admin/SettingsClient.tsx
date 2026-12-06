@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import {
   Settings,
   Building2,
@@ -8,8 +9,6 @@ import {
   Percent,
   Receipt,
   FileText,
-  CheckCircle2,
-  AlertCircle,
   Loader2,
   Save,
 } from "lucide-react";
@@ -35,6 +34,7 @@ export interface SocietySettingsData {
 }
 
 export function SettingsClient({ initialData }: { initialData: SocietySettingsData }) {
+  const toast = useToast();
   const { society, settings } = initialData;
 
   const [receiptPrefix, setReceiptPrefix] = useState(settings.receiptPrefix);
@@ -45,14 +45,10 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
   const [startDay, setStartDay] = useState(String(settings.financialYearStartDay));
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
-    setSuccess(null);
 
     try {
       const res = await fetch("/api/admin/settings", {
@@ -71,10 +67,9 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save settings");
 
-      setSuccess("Society settings updated successfully.");
-      setTimeout(() => setSuccess(null), 3000);
+      toast.success("Society settings updated successfully.");
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Error saving settings");
+      toastError(toast, err, "Error saving settings");
     } finally {
       setLoading(false);
     }
@@ -92,19 +87,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
         </p>
       </div>
 
-      {error && (
-        <div className="p-3.5 rounded-xl text-xs bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
 
-      {success && (
-        <div className="p-3.5 rounded-xl text-xs bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{success}</span>
-        </div>
-      )}
 
       {/* Society Metadata Card */}
       <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-4">

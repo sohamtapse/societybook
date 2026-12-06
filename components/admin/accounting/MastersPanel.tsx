@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { PiggyBank, Plus, Truck } from "lucide-react";
 import type { PanelProps } from "./AccountingClient";
 import {
@@ -9,7 +10,6 @@ import {
   Button,
   Card,
   ErrorBanner,
-  errMsg,
   Field,
   inputCls,
   Modal,
@@ -149,21 +149,21 @@ export function MastersPanel({ data, perms, refresh, goTo }: PanelProps) {
 }
 
 function VendorModal({ onClose, onDone }: { onClose: () => void; onDone: () => Promise<void> }) {
+  const toast = useToast();
   const [f, setF] = useState({ code: "", name: "", contactPerson: "", phone: "", email: "", gstin: "", pan: "", address: "" });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k, v.trim()]));
       await api("/api/admin/accounting/vendors", { method: "POST", body });
+      toast.success(`Vendor ${f.name.trim()} added`);
       await onDone();
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -172,7 +172,6 @@ function VendorModal({ onClose, onDone }: { onClose: () => void; onDone: () => P
   return (
     <Modal title="Add vendor" icon={<Truck className="w-5 h-5 text-violet-600" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
-        <ErrorBanner message={error} />
         <div className="grid grid-cols-[120px_1fr] gap-3">
           <Field label="Code *">
             <input required pattern="[A-Za-z0-9_\-]{1,32}" className={`${inputCls} font-mono uppercase`} placeholder="ELEC1" value={f.code} onChange={set("code")} />
@@ -215,20 +214,20 @@ function VendorModal({ onClose, onDone }: { onClose: () => void; onDone: () => P
 }
 
 function FundModal({ data, onClose, onDone }: { data: PanelProps["data"]; onClose: () => void; onDone: () => Promise<void> }) {
+  const toast = useToast();
   const fundAccounts = data.accounts.filter((a) => a.requiresFund && !a.isGroup && a.isActive);
   const [f, setF] = useState({ code: "", name: "", fundType: "sinking", controlAccountId: fundAccounts[0]?.id ?? "" });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    setError(null);
     try {
       await api("/api/admin/accounting/funds", { method: "POST", body: { ...f, code: f.code.trim(), name: f.name.trim() } });
+      toast.success(`Fund ${f.name.trim()} added`);
       await onDone();
     } catch (err) {
-      setError(errMsg(err));
+      toastError(toast, err);
     } finally {
       setLoading(false);
     }
@@ -243,7 +242,6 @@ function FundModal({ data, onClose, onDone }: { data: PanelProps["data"]; onClos
   return (
     <Modal title="Add fund" icon={<PiggyBank className="w-5 h-5 text-amber-600" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
-        <ErrorBanner message={error} />
         {fundAccounts.length === 0 && (
           <ErrorBanner message="No fund account exists. Add an account that tracks balances per fund first." />
         )}

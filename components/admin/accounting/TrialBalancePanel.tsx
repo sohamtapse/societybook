@@ -1,20 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { toastError, useToast } from "@/components/ui/toast";
 import { AlertTriangle, CheckCircle2, Download, Scale } from "lucide-react";
 import type { PanelProps } from "./AccountingClient";
 import {
   api,
+  errMsg,
   Badge,
   Button,
   EmptyState,
-  ErrorBanner,
-  errMsg,
   Field,
   inputCls,
+  Loading,
   inr,
   numCls,
-  Spinner,
   TableWrap,
   tdCls,
   thCls,
@@ -56,6 +56,7 @@ export function downloadCsv(filename: string, rows: Array<Array<string | number>
 }
 
 export function TrialBalancePanel({ data, goTo }: PanelProps) {
+  const toast = useToast();
   const current = data.financialYears.find((f) => f.isCurrent);
   const [asOf, setAsOf] = useState(() => {
     const t = todayIso();
@@ -80,7 +81,10 @@ export function TrialBalancePanel({ data, goTo }: PanelProps) {
           setError(null);
         }
       } catch (e) {
-        if (!cancelled) setError(errMsg(e));
+        if (!cancelled) {
+          toastError(toast, e);
+          setError(errMsg(e));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -88,7 +92,7 @@ export function TrialBalancePanel({ data, goTo }: PanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [asOf, from, withMovement]);
+  }, [asOf, from, withMovement, toast]);
 
   const grouped = useMemo(
     () => TYPE_ORDER.map((t) => ({ type: t, rows: tb?.rows.filter((r) => r.accountType === t) ?? [] })).filter((g) => g.rows.length),
@@ -152,10 +156,8 @@ export function TrialBalancePanel({ data, goTo }: PanelProps) {
         </div>
       </div>
 
-      <ErrorBanner message={error} />
-
       {!tb ? (
-        <Spinner />
+        <Loading error={error} />
       ) : tb.rows.length === 0 ? (
         <EmptyState icon={<Scale className="w-10 h-10" />} title="Nothing posted yet" hint="Balances appear once journal entries are posted." />
       ) : (
