@@ -13,10 +13,12 @@ import {
   unique,
   foreignKey,
   check,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { societies } from "./platform";
 import { flats, societyPaymentMethods } from "./society";
+import { societyFunds } from "./accounting";
 import { users } from "./auth";
 import {
   chartOfAccounts,
@@ -37,14 +39,24 @@ export const maintenanceHeads = pgTable(
       .references(() => societies.id, { onDelete: "cascade" }),
     code: varchar("code", { length: 32 }).notNull(),
     name: varchar("name", { length: 128 }).notNull(),
-    calculationMethod: varchar("calculation_method", { length: 32 }).notNull(), // fixed_per_flat | per_sqft | percentage
+    calculationMethod: varchar("calculation_method", { length: 32 }).notNull(), // fixed_per_flat | per_sqft
     defaultRate: numeric("default_rate", { precision: 14, scale: 2 }).notNull().default("0.00"),
+    /** Account credited when billed: an income account, or a fund's liability account (then fundId is set). */
     incomeAccountId: uuid("income_account_id").notNull(),
+    fundId: uuid("fund_id"),
+    displayOrder: integer("display_order").notNull().default(0),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("maintenance_heads_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.fundId],
+      foreignColumns: [societyFunds.societyId, societyFunds.id],
+      name: "maintenance_heads_fund_fk",
+    }).onDelete("restrict"),
+    check("maintenance_heads_method_chk", sql`${table.calculationMethod} IN ('fixed_per_flat','per_sqft')`),
     foreignKey({
       columns: [table.societyId, table.incomeAccountId],
       foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
@@ -53,6 +65,39 @@ export const maintenanceHeads = pgTable(
     uniqueIndex("maintenance_heads_society_code_uq").on(table.societyId, table.code),
     index("maintenance_heads_society_idx").on(table.societyId),
     check("maintenance_heads_rate_nonneg_chk", sql`${table.defaultRate} >= 0`),
+  ]
+);
+
+export const maintenanceBillingRuns = pgTable(
+  "maintenance_billing_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    financialYearId: uuid("financial_year_id").notNull(),
+    billingYear: integer("billing_year").notNull(),
+    billingMonth: integer("billing_month").notNull(),
+    billDate: date("bill_date").notNull(),
+    dueDate: date("due_date").notNull(),
+    interestRateAnnual: numeric("interest_rate_annual", { precision: 6, scale: 2 }).notNull().default("0"),
+    demandCount: integer("demand_count").notNull().default(0),
+    totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
+    notes: text("notes"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("maintenance_billing_runs_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.financialYearId],
+      foreignColumns: [financialYears.societyId, financialYears.id],
+      name: "maintenance_billing_runs_fy_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("maintenance_billing_runs_idem_uq").on(table.societyId, table.idempotencyKey),
+    check("maintenance_billing_runs_month_chk", sql`${table.billingMonth} BETWEEN 1 AND 12`),
+    check("maintenance_billing_runs_dates_chk", sql`${table.dueDate} >= ${table.billDate}`),
   ]
 );
 
@@ -75,8 +120,14 @@ export const maintenanceDemands = pgTable(
       .notNull()
       .default("0.00"),
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
-    status: varchar("status", { length: 32 }).notNull().default("posted"), // draft | posted | partially_paid | paid | cancelled
+    // posted | cancelled. Paid / partially paid is DERIVED from active allocations, never stored.
+    status: varchar("status", { length: 32 }).notNull().default("posted"),
+    billingRunId: uuid("billing_run_id"),
     journalEntryId: uuid("journal_entry_id"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelledByUserId: uuid("cancelled_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    cancelReason: text("cancel_reason"),
+    cancellationJournalEntryId: uuid("cancellation_journal_entry_id"),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -84,6 +135,22 @@ export const maintenanceDemands = pgTable(
   },
   (table) => [
     unique("maintenance_demands_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.billingRunId],
+      foreignColumns: [maintenanceBillingRuns.societyId, maintenanceBillingRuns.id],
+      name: "maintenance_demands_run_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.cancellationJournalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "maintenance_demands_cancel_journal_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("maintenance_demands_flat_month_uq")
+      .on(table.societyId, table.flatId, table.billingYear, table.billingMonth)
+      .where(sql`${table.status} <> 'cancelled'`),
+    index("maintenance_demands_society_period_idx").on(table.societyId, table.billingYear, table.billingMonth),
+    check("maintenance_demands_status_chk", sql`${table.status} IN ('posted','cancelled')`),
+    check("maintenance_demands_total_chk", sql`${table.totalAmount} = ${table.principalAmount} + ${table.interestAmount}`),
     foreignKey({
       columns: [table.societyId, table.flatId],
       foreignColumns: [flats.societyId, flats.id],
@@ -123,6 +190,9 @@ export const maintenanceDemandItems = pgTable(
     headId: uuid("head_id").notNull(),
     description: varchar("description", { length: 255 }).notNull(),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    /** Snapshot of the head's credited account / fund at billing time. */
+    accountId: uuid("account_id"),
+    fundId: uuid("fund_id"),
   },
   (table) => [
     foreignKey({
@@ -152,7 +222,7 @@ export const payments = pgTable(
       .references(() => societies.id, { onDelete: "restrict" }),
     flatId: uuid("flat_id").notNull(),
     paymentMethodId: uuid("payment_method_id"),
-    paymentMode: varchar("payment_mode", { length: 32 }).notNull(), // upi_qr | bank_transfer | cash | cheque
+    paymentMode: varchar("payment_mode", { length: 32 }).notNull(), // razorpay | upi | bank_transfer | cash | cheque
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
     paymentDate: date("payment_date").notNull(),
     utrReference: varchar("utr_reference", { length: 128 }),
@@ -160,13 +230,43 @@ export const payments = pgTable(
     remarks: text("remarks"),
     submittedByType: varchar("submitted_by_type", { length: 32 }).notNull(), // resident | staff
     submittedById: uuid("submitted_by_id"),
-    status: varchar("status", { length: 32 }).notNull().default("pending_verification"), // pending_verification | approved | rejected | reversed
+    // initiated (gateway order created) | pending_verification | approved | rejected | failed | reversed
+    status: varchar("status", { length: 32 }).notNull().default("pending_verification"),
     journalEntryId: uuid("journal_entry_id"),
+    gatewayOrderId: varchar("gateway_order_id", { length: 64 }),
+    gatewayPaymentId: varchar("gateway_payment_id", { length: 64 }),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }),
+    /** Cash / bank ledger account debited on approval. */
+    depositAccountId: uuid("deposit_account_id"),
+    chequeNumber: varchar("cheque_number", { length: 32 }),
+    failureReason: text("failure_reason"),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversalReason: text("reversal_reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("payments_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.depositAccountId],
+      foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
+      name: "payments_deposit_account_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("payments_gateway_order_uq")
+      .on(table.societyId, table.gatewayOrderId)
+      .where(sql`${table.gatewayOrderId} IS NOT NULL`),
+    uniqueIndex("payments_gateway_payment_uq")
+      .on(table.societyId, table.gatewayPaymentId)
+      .where(sql`${table.gatewayPaymentId} IS NOT NULL`),
+    uniqueIndex("payments_idempotency_uq")
+      .on(table.societyId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    check(
+      "payments_status_chk",
+      sql`${table.status} IN ('initiated','pending_verification','approved','rejected','failed','reversed')`
+    ),
+    check("payments_mode_chk", sql`${table.paymentMode} IN ('razorpay','upi','bank_transfer','cash','cheque')`),
     foreignKey({
       columns: [table.societyId, table.flatId],
       foreignColumns: [flats.societyId, flats.id],
@@ -224,8 +324,15 @@ export const paymentAllocations = pgTable(
       .notNull()
       .references(() => societies.id, { onDelete: "restrict" }),
     paymentId: uuid("payment_id").notNull(),
-    demandId: uuid("demand_id").notNull(),
+    /** null = allocated against opening / un-billed dues of the flat. */
+    demandId: uuid("demand_id"),
     allocatedAmount: numeric("allocated_amount", { precision: 14, scale: 2 }).notNull(),
+    principalAmount: numeric("principal_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+    interestAmount: numeric("interest_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+    /** payment = allocated when the payment was confirmed; advance = later application of an advance. */
+    allocationType: varchar("allocation_type", { length: 16 }).notNull().default("payment"),
+    journalEntryId: uuid("journal_entry_id"),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -244,6 +351,13 @@ export const paymentAllocations = pgTable(
       table.paymentId
     ),
     check("payment_allocations_amount_pos_chk", sql`${table.allocatedAmount} > 0`),
+    check("payment_allocations_type_chk", sql`${table.allocationType} IN ('payment','advance')`),
+    foreignKey({
+      columns: [table.societyId, table.journalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "payment_allocations_journal_fk",
+    }).onDelete("restrict"),
+    index("payment_allocations_society_demand_idx").on(table.societyId, table.demandId),
   ]
 );
 
@@ -261,6 +375,8 @@ export const receipts = pgTable(
     receiptNumber: varchar("receipt_number", { length: 64 }).notNull(),
     receiptDate: date("receipt_date").notNull(),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("issued"), // issued | cancelled
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     issuedByUserId: uuid("issued_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -327,3 +443,50 @@ export const paymentAdjustments = pgTable(
   ]
 );
 
+
+/** Per-society Razorpay credentials. Secrets are AES-256-GCM encrypted by lib/crypto/secrets.ts. */
+export const societyPaymentGateways = pgTable(
+  "society_payment_gateways",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    provider: varchar("provider", { length: 32 }).notNull().default("razorpay"),
+    keyId: varchar("key_id", { length: 64 }).notNull(),
+    keySecretEncrypted: text("key_secret_encrypted").notNull(),
+    webhookSecretEncrypted: text("webhook_secret_encrypted").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("society_payment_gateways_society_provider_uq").on(table.societyId, table.provider),
+    check("society_payment_gateways_provider_chk", sql`${table.provider} IN ('razorpay')`),
+  ]
+);
+
+/** Every gateway webhook / callback we receive: de-duplication by event id + audit trail. */
+export const paymentGatewayEvents = pgTable(
+  "payment_gateway_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    provider: varchar("provider", { length: 32 }).notNull().default("razorpay"),
+    eventId: varchar("event_id", { length: 128 }).notNull(),
+    eventType: varchar("event_type", { length: 64 }).notNull(),
+    gatewayOrderId: varchar("gateway_order_id", { length: 64 }),
+    gatewayPaymentId: varchar("gateway_payment_id", { length: 64 }),
+    payload: jsonb("payload"),
+    processingStatus: varchar("processing_status", { length: 32 }).notNull().default("received"), // received | processed | ignored | error
+    error: text("error"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("payment_gateway_events_event_uq").on(table.societyId, table.provider, table.eventId),
+  ]
+);

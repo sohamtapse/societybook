@@ -7,18 +7,30 @@ import {
   credentialResetLogs,
   societies,
   flats,
+  buildings,
+  wings,
 } from "@/db/schema";
 import { hashPassword } from "@/lib/auth/password";
 import { logSocietyAction } from "@/lib/audit";
 
+const cleanPart = (v: string | null | undefined) => (v ?? "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+
 /**
- * Normalizes society code and flat number into a clean, collision-free username.
- * e.g., society "GREENVALLEY", flat "A-101" => "GREENVALLEY-A101"
+ * Builds a human-readable portal username that says which flat it is:
+ *   SOCIETY-BUILDING-WING-FLAT, skipping parts the flat doesn't have.
+ * e.g. society "GREENVALLEY", tower "T1", wing "A", flat "101" => "GREENVALLEY-T1-A-101"
+ *      no tower/wing                                          => "GREENVALLEY-101"
+ * A wing code identical to its building code is not repeated.
  */
-export function generateFlatUsername(societyCode: string, flatNumber: string): string {
-  const cleanCode = societyCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const cleanFlat = flatNumber.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return `${cleanCode}-${cleanFlat}`;
+export function generateFlatUsername(
+  societyCode: string,
+  flatNumber: string,
+  buildingCode?: string | null,
+  wingCode?: string | null
+): string {
+  const b = cleanPart(buildingCode);
+  const w = cleanPart(wingCode);
+  return [cleanPart(societyCode), b, w && w !== b ? w : "", cleanPart(flatNumber)].filter(Boolean).join("-");
 }
 
 /**
@@ -37,6 +49,20 @@ export function generateSecureTemporaryPassword(length = 12): string {
 
 type DatabaseTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/** base, then base-2, base-3 … — readable, never random. */
+async function firstFreeUsername(tx: DatabaseTransaction, base: string): Promise<string> {
+  const taken = new Set(
+    (
+      await tx
+        .select({ u: flatPortalAccounts.username })
+        .from(flatPortalAccounts)
+        .where(sql`${flatPortalAccounts.username} = ${base} OR ${flatPortalAccounts.username} LIKE ${base + "-%"}`)
+    ).map((r) => r.u)
+  );
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+}
+
 /**
  * Automatically provisions a resident portal account for a flat during flat creation.
  * Returns the generated temporary password ONCE to display to the admin.
@@ -52,18 +78,16 @@ export async function provisionFlatPortalAccount(
     ipAddress?: string;
   }
 ) {
-  const baseUsername = generateFlatUsername(params.societyCode, params.flatNumber);
-
-  // Check if username already exists to handle potential edge collisions
-  const [existing] = await tx
-    .select({ id: flatPortalAccounts.id })
-    .from(flatPortalAccounts)
-    .where(eq(flatPortalAccounts.username, baseUsername))
+  // Use the flat's own tower / wing codes so the login says which flat it is (A-101 vs B-101).
+  const [loc] = await tx
+    .select({ buildingCode: buildings.code, wingCode: wings.code })
+    .from(flats)
+    .leftJoin(buildings, eq(buildings.id, flats.buildingId))
+    .leftJoin(wings, eq(wings.id, flats.wingId))
+    .where(and(eq(flats.id, params.flatId), eq(flats.societyId, params.societyId)))
     .limit(1);
-
-  const finalUsername = existing
-    ? `${baseUsername}-${randomBytes(2).toString("hex").toUpperCase()}`
-    : baseUsername;
+  const baseUsername = generateFlatUsername(params.societyCode, params.flatNumber, loc?.buildingCode, loc?.wingCode);
+  const finalUsername = await firstFreeUsername(tx, baseUsername);
 
   const temporaryPassword = generateSecureTemporaryPassword(12);
   const passwordHash = await hashPassword(temporaryPassword);

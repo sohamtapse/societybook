@@ -75,14 +75,30 @@ limits. - Platform Super Admin allocates a maximum number of flats to
 each society. - Enforce flat limits in backend/database transactions,
 not only in the UI. - Subscription revenue belongs to the SaaS platform.
 
-B. Society payments (Maintenance & Collections): - Residents pay
-maintenance dues online via an integrated Payment Gateway (UPI, Cards,
-NetBanking, Wallets) OR offline (Cash / Bank Transfer / Cheque). -
-Multi-tenant settlement options: (1) Gateway Split / Route / Marketplace
-linked accounts (e.g. Razorpay Route or Cashfree Easy Split) where
-payments settle directly into each society's linked bank account, OR (2)
-Per-society Payment Gateway credentials configured by the Society Admin
-(encrypted at rest). - Online payments are verified automatically via
+B. Society payments (Maintenance & Collections): - Each society CHOOSES
+how it collects maintenance. Online gateway is OPTIONAL; a society may
+enable any combination of the methods below. Residents/tenants see only
+the methods their own society has enabled. - Method 1 - Razorpay
+(optional, per-society own keys, zero platform liability): the Society
+Admin enters the society's own Razorpay key_id, key_secret and
+webhook_secret in Society Settings. Secrets are stored ENCRYPTED at rest
+in society_payment_gateways keyed by society_id and are never returned to
+the browser after saving (write-only; show masked key_id only).
+Razorpay orders are created ONLY with the logged-in resident's society_id
+keys (society id always from the session, never from the request), money
+settles directly into that society's own Razorpay account, and the
+platform never holds or routes society funds. - Method 2 - UPI QR / UPI
+ID (no gateway needed): the Society Admin uploads a UPI QR image and/or
+enters a UPI ID (VPA); residents scan the QR or copy the UPI ID to pay
+from any UPI app, then submit the UTR/reference (and optional proof) for
+verification. - Method 3 - Bank transfer details: the Society Admin
+adds bank account details (account name, bank, masked account number,
+IFSC, branch) for NEFT/IMPS/RTGS; residents pay and submit the UTR/
+reference. - Method 4 - Cash / Cheque recorded by authorized staff. -
+A society with no gateway configured must still work fully using
+Methods 2-4. Manual methods (2-4) always go through the pending
+verification workflow; only Razorpay payments are auto-verified. -
+Online (Razorpay) payments are verified automatically via
 signed Payment Gateway webhooks (HMAC signature verification) and
 idempotent transaction tracking; upon verified capture, automatically
 mark dues paid, generate a sequential receipt, and post the
@@ -98,8 +114,14 @@ societies - plans - subscriptions - subscription_invoices -
 subscription_payments - subscription_webhooks - society_limits -
 platform_audit_logs
 
-Suggested society payment tables: - society_payment_methods - payments -
-payment_verifications - payment_allocations - receipts
+Suggested society payment tables: - society_payment_gateways (society_id,
+provider, key_id, key_secret_encrypted, webhook_secret_encrypted,
+is_active; unique per society+provider; secrets encrypted at rest and
+never exposed to the client) - society_payment_methods (upi_qr / upi_id /
+bank_transfer / cash / razorpay; label, upi_id, qr_image_object_key,
+bank_account_id, instructions, is_active, display_order) -
+society_bank_accounts - payments - payment_verifications -
+payment_allocations - receipts
 
 ============================================================ 3. USER
 TYPES AND ACCESS CONTROL
@@ -137,11 +159,13 @@ must be scoped by user_id + society_id + role_id.
 D. Resident: - Resident portal is read-only for society information. -
 Residents can view their flat information, maintenance demands,
 outstanding dues, payment history, receipts, society notices and
-complaint status (if enabled). - Residents can pay maintenance dues
-online via the integrated Payment Gateway (UPI, Cards, NetBanking) with
-automatic webhook-verified receipt generation. - Residents can also
-submit offline bank transfer/UTR reference and optional payment proof for
-verification. - Residents cannot edit flat/resident details, maintenance
+complaint status (if enabled). - Residents can pay maintenance dues using
+whichever methods their society has enabled: online via the society's own
+Razorpay account (UPI, Cards, NetBanking) with automatic
+webhook-verified receipt generation, OR by scanning the society's UPI QR /
+copying its UPI ID, OR by bank transfer to the society's bank details. -
+For QR/UPI/bank-transfer payments residents submit the UTR/reference and
+optional payment proof for verification. - Residents cannot edit flat/resident details, maintenance
 demands, payments, receipts, accounting, expenses, society settings or
 other users. - Resident’s business write actions are initiating online
 gateway checkout orders and submitting offline payment-reference/proof
@@ -274,9 +298,11 @@ according to applicable bye-laws/policy) - Demand notices and
 reminders - Payment allocations to one or more demands - Credit/debit
 adjustments where appropriate
 
-E. Payments and receipts: - Online Payment Gateway (UPI, Cards,
-NetBanking with signed webhook verification) - Cash - Bank transfer /
-Cheque - UTR/reference submission for offline transfers - Payment proof
+E. Payments and receipts: - Optional per-society Razorpay (society's own
+keys; UPI, Cards, NetBanking with signed webhook verification) -
+Society-uploaded UPI QR code / UPI ID - Society bank account details for
+transfers - Cash - Bank transfer / Cheque - UTR/reference submission for
+UPI QR / bank transfers and other offline payments - Payment proof
 upload (optional) - Pending verification workflow for offline payments -
 Authorized approval/rejection - Automatic receipt generation on verified
 gateway capture or approved offline payment - Unique sequential receipt
@@ -594,8 +620,9 @@ Fund balances - Quick actions: generate demands, verify payments, create
 expense, view ledger
 
 C. Resident dashboard: - Flat information - Outstanding dues -
-Maintenance demands - Online "Pay Now" Payment Gateway checkout (UPI,
-Cards, NetBanking) - Offline payment reference submission - Payment
+Maintenance demands - "Pay Now" showing only the society's enabled methods:
+Razorpay checkout (if the society configured it), UPI QR / UPI ID, bank
+transfer details - Payment reference (UTR) submission - Payment
 history - Download receipts - Notices - Complaint status if enabled -
 Profile details in read-only mode
 
@@ -672,10 +699,13 @@ and fund-wise opening balances) - Accounting tests
 
 MILESTONE 4 - MAINTENANCE AND COLLECTIONS - Maintenance heads and
 calculation rules - Demand generation - Demand line items - Outstanding
-calculations - Partial/advance/unallocated payments - Payment gateway
-setup & checkout integration - Signed webhook verification & idempotent
-capture - Offline payment reference submission, verification and
-approval - Receipt generation - Automatic journal posting after verified
+calculations - Partial/advance/unallocated payments - Society payment
+settings: per-society optional Razorpay keys (encrypted, write-only),
+UPI QR upload / UPI ID, bank account details, enable/disable and order
+of methods - Razorpay checkout using only the resident's society keys -
+Signed webhook verification (per-society webhook_secret) & idempotent
+capture - UPI QR / UPI ID / bank transfer payment: UTR reference
+submission with optional proof, verification and approval - Receipt generation - Automatic journal posting after verified
 capture or approval
 
 MILESTONE 5 - EXPENSES AND FUNDS - Vendor management - Bills and

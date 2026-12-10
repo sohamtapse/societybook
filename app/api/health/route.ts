@@ -21,16 +21,14 @@ export async function GET() {
     };
   }
 
-  const probeKey = `_health/probe-${Date.now()}.txt`;
   try {
-    await storage.upload(probeKey, "ok", { contentType: "text/plain" });
-    const exists = await storage.exists(probeKey);
-    const downloaded = await storage.download(probeKey);
-    const text = await downloaded.text();
-    await storage.delete(probeKey);
+    // Read-only reachability check: a HEAD on a key that never exists. It succeeds (returns false)
+    // when the bucket is reachable and the credentials work, and throws otherwise.
+    // Nothing is written, so health checks never leave files behind.
+    await storage.exists("_health/never-written");
 
     checks.objectStorage = {
-      ok: exists && text === "ok",
+      ok: true,
       bucket: process.env.STORAGE_BUCKET || "assets",
     };
   } catch (err) {

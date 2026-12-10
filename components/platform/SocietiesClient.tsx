@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { formatDateIST } from "@/lib/format/date";
 import { toastError, useToast } from "@/components/ui/toast";
 import {
   Building2,
@@ -399,7 +400,7 @@ export function SocietiesClient({
                     <span className="text-zinc-400 dark:text-zinc-500 block text-[10px] uppercase font-mono">Subscription</span>
                     {soc.subExpiresAt ? (
                       <span className={`block truncate ${isExpired ? "text-red-500 font-medium" : "text-zinc-700 dark:text-zinc-300"}`}>
-                        {isExpired ? "Expired" : new Date(soc.subExpiresAt).toLocaleDateString("en-IN")}
+                        {isExpired ? "Expired" : formatDateIST(soc.subExpiresAt)}
                       </span>
                     ) : (
                       <span className="text-zinc-400">—</span>
@@ -472,9 +473,9 @@ export function SocietiesClient({
                       {soc.subStartsAt && soc.subExpiresAt ? (
                         <div>
                           <div className="text-zinc-600 dark:text-zinc-400">
-                            {new Date(soc.subStartsAt).toLocaleDateString("en-IN")} →{" "}
+                            {formatDateIST(soc.subStartsAt)} →{" "}
                             <span className={isExpired ? "text-red-500 font-semibold" : "text-zinc-900 dark:text-zinc-200"}>
-                              {new Date(soc.subExpiresAt).toLocaleDateString("en-IN")}
+                              {formatDateIST(soc.subExpiresAt)}
                             </span>
                           </div>
                           {isExpired && (

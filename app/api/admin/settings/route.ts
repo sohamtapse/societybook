@@ -66,7 +66,7 @@ export async function PUT(request: NextRequest) {
 
     const data = parsed.data;
 
-    let [settings] = await db
+    const [settings] = await db
       .select()
       .from(societySettings)
       .where(eq(societySettings.societyId, staff.societyId))

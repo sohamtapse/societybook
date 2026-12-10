@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { residents, flatOccupancies, flats } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
+import { findOrCreateResident } from "@/lib/services/residents";
 
 const createResidentSchema = z.object({
   fullName: z.string().min(2).max(255),
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q")?.trim();
 
-    let query = db
+    const query = db
       .select({
         id: residents.id,
         societyId: residents.societyId,
@@ -72,30 +73,22 @@ export async function POST(request: NextRequest) {
 
     const data = parsed.data;
 
-    const [newResident] = await db
-      .insert(residents)
-      .values({
+    // Same person (same name + same email or phone) is reused instead of duplicated.
+    const { resident: newResident, reused } = await findOrCreateResident(db, staff.societyId, data);
+
+    if (!reused) {
+      await logSocietyAction({
         societyId: staff.societyId,
-        fullName: data.fullName.trim(),
-        email: data.email?.trim().toLowerCase() || null,
-        phone: data.phone?.trim() || null,
-        alternatePhone: data.alternatePhone?.trim() || null,
-        kycReference: data.kycReference?.trim() || null,
-        isActive: true,
-      })
-      .returning();
+        actorType: "staff",
+        actorId: staff.id,
+        action: "resident.create",
+        entityType: "residents",
+        entityId: newResident.id,
+        metadata: { fullName: newResident.fullName, phone: newResident.phone },
+      });
+    }
 
-    await logSocietyAction({
-      societyId: staff.societyId,
-      actorType: "staff",
-      actorId: staff.id,
-      action: "resident.create",
-      entityType: "residents",
-      entityId: newResident.id,
-      metadata: { fullName: newResident.fullName, phone: newResident.phone },
-    });
-
-    return Response.json({ success: true, resident: newResident }, { status: 201 });
+    return Response.json({ success: true, resident: newResident, reused }, { status: reused ? 200 : 201 });
   } catch (error) {
     if (error instanceof AuthenticationError) return Response.json({ error: error.message }, { status: 401 });
     if (error instanceof AuthorizationError) return Response.json({ error: error.message }, { status: 403 });

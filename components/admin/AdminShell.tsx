@@ -33,9 +33,12 @@ interface UserInfo {
 }
 
 export function AdminShell({ children }: AdminShellProps) {
-  const [mobileOpen, setMobileOpen] = useState(false);
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null);
   const pathname = usePathname();
+  // The drawer remembers the page it was opened on, so navigating closes it automatically.
+  const [drawerPath, setDrawerPath] = useState<string | null>(null);
+  const mobileOpen = drawerPath === pathname;
+  const setMobileOpen = (open: boolean) => setDrawerPath(open ? pathname : null);
   const toast = useToast();
 
   // Load current user context
@@ -55,11 +58,6 @@ export function AdminShell({ children }: AdminShellProps) {
     }
     loadUser();
   }, []);
-
-  // Close mobile drawer on navigation
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
 
   // Prevent scroll when mobile drawer open
   useEffect(() => {
@@ -138,7 +136,7 @@ export function AdminShell({ children }: AdminShellProps) {
       label: "Maintenance Demands",
       href: "/admin/maintenance",
       icon: Receipt,
-      requiredAny: ["maintenance.view_all", "maintenance.generate"],
+      requiredAny: ["maintenance.view_all", "maintenance.generate", "maintenance.configure"],
     },
     {
       label: "Payments & Receipts",

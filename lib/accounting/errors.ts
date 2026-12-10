@@ -1,6 +1,7 @@
 import { ZodError } from "zod";
 import { AuthenticationError, AuthorizationError } from "@/lib/auth/context";
 import { MoneyError } from "./money";
+import { SecretsConfigError } from "@/lib/crypto/secrets";
 
 export class AccountingError extends Error {
   constructor(
@@ -37,6 +38,10 @@ export function accountingErrorResponse(error: unknown, label: string): Response
   }
   if (error instanceof AccountingError) {
     return Response.json({ error: error.message, code: error.code }, { status: error.status });
+  }
+  if (error instanceof SecretsConfigError) {
+    console.error(`${label}: ${error.message}`);
+    return Response.json({ error: error.message, code: "SECRETS_NOT_CONFIGURED" }, { status: 503 });
   }
   if (error instanceof MoneyError) {
     return Response.json({ error: error.message, code: "INVALID_AMOUNT" }, { status: 400 });

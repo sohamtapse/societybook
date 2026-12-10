@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { formatDateIST } from "@/lib/format/date";
 import { toastError, useToast } from "@/components/ui/toast";
 import {
   Users,
@@ -504,7 +505,7 @@ export function StaffClient({
                         </td>
 
                         <td className="px-4 py-3.5 text-zinc-400 text-[11px] font-mono">
-                          {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleDateString() : "Never"}
+                          {formatDateIST(user.lastLoginAt, "Never")}
                         </td>
 
                         <td className="px-4 py-3.5 text-right">

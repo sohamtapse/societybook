@@ -21,14 +21,12 @@ interface PlatformShellProps {
 }
 
 export function PlatformShell({ children }: PlatformShellProps) {
-  const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = usePathname();
   const toast = useToast();
-
-  // Automatically close mobile drawer when navigating
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
+  // The drawer remembers the page it was opened on, so navigating closes it automatically.
+  const [drawerPath, setDrawerPath] = useState<string | null>(null);
+  const mobileOpen = drawerPath === pathname;
+  const setMobileOpen = (open: boolean) => setDrawerPath(open ? pathname : null);
 
   // Lock background scroll when mobile drawer is open
   useEffect(() => {

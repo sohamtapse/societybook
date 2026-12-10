@@ -201,10 +201,14 @@ export const societyBankAccounts = pgTable(
     branchName: varchar("branch_name", { length: 128 }),
     accountName: varchar("account_name", { length: 255 }).notNull(),
     accountNumberMasked: varchar("account_number_masked", { length: 64 }).notNull(),
+    /** Full number: residents need it to pay by NEFT/IMPS. Not a secret (printed on bills). */
+    accountNumber: varchar("account_number", { length: 34 }),
+    accountType: varchar("account_type", { length: 16 }).notNull().default("savings"), // savings | current
     ifscCode: varchar("ifsc_code", { length: 16 }).notNull(),
     isPrimary: boolean("is_primary").notNull().default(false),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("society_bank_accounts_society_id_id_uq").on(table.societyId, table.id),
@@ -219,14 +223,17 @@ export const societyPaymentMethods = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "cascade" }),
-    methodType: varchar("method_type", { length: 32 }).notNull(), // upi_qr | bank_transfer | cash
+    methodType: varchar("method_type", { length: 32 }).notNull(), // upi_qr | bank_transfer
     label: varchar("label", { length: 128 }).notNull(),
+    payeeName: varchar("payee_name", { length: 255 }),
+    displayOrder: integer("display_order").notNull().default(0),
     upiId: varchar("upi_id", { length: 128 }),
     qrImageObjectKey: text("qr_image_object_key"),
     bankAccountId: uuid("bank_account_id"),
     instructions: text("instructions"),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("society_payment_methods_society_id_id_uq").on(table.societyId, table.id),

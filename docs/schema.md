@@ -177,3 +177,24 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 **Permissions:** `accounting.view` (reads), `accounting.create_entry` (manual journals), `accounting.approve_entry` (reversals, period lock/unlock), `accounting.manage_setup` (new: CoA, financial years, opening balances, vendors, funds).
 
 **Deferred / not in M3 (documented, not silent):** maker-checker approval workflow (statuses `draft`/`pending_approval` exist but no policy flag yet), balance sheet / income & expenditure / cash & bank books (Milestone 6), financial-year closing (Milestone 7), vendor bills & fund transactions UI (Milestone 5). The default chart of accounts and fund classification are a starting template and need accountant/auditor review.
+
+## Milestone 4 — Maintenance & collections notes
+
+**Deploy order (every environment):** `npm run db:accounting-safeguards` → `npm run db:collections` → set `PAYMENT_SECRETS_KEY` → deploy code.
+`db/sql/collections_schema.sql` is idempotent; it adds `society_payment_gateways`, `payment_gateway_events`, `maintenance_billing_runs`, the new columns, partial unique indexes and the append-only triggers.
+
+**Money flow (all through `postJournalEntry`; journal lines stay the only source of truth):**
+- Billing run → per-flat `maintenance_demands` + items (items snapshot the credited account/fund). One journal per ≤150 flats: Dr Maintenance Receivable / Dr Interest Receivable (flat) — Cr each head's income or fund account (fund dimension) / Cr Interest on Overdue Dues. Idempotent on the run's `Idempotency-Key`; one live bill per flat per month (partial unique index).
+- Interest (opt-in per run): simple monthly interest on *unpaid principal* of bills past due at the new bill date, rate from `society_settings.overdue_interest_rate_annual` (or the run's override). Never interest on interest. Review the policy with the society's auditor.
+- Payment confirmed (staff approval, Razorpay capture) → `confirmPaymentInTx`: oldest dues first, interest before principal (or staff-chosen allocations) → Dr Cash/Bank — Cr Interest Receivable / Maintenance Receivable / Member Advances (excess), receipt `REC/<FY>/<n>`, allocations — one transaction, journal key `payment:<id>`.
+- Advances are applied to new bills automatically during a run (and via `POST /api/admin/maintenance/apply-advances`): Dr Member Advances — Cr Receivables, `advance_adjustment` journal per payment.
+- Reversal mirrors the payment journal *and* every advance-application journal it funded, marks allocations reversed, cancels the receipt. Bill cancellation posts a correcting entry; bills with live allocations cannot be cancelled.
+- Paid / partially-paid status of a bill is never stored: it is derived from active allocations.
+
+**Invariants checked by `scripts/verify-m4-routes.ts`:** Σ unallocated approved payments = Member Advances balance; Σ (billed − allocated) on live bills = receivables; flat-wise totals = control accounts; trial balance balanced.
+
+**Razorpay (optional, per society, zero platform liability):** keys entered by the Society Admin, `key_secret`/`webhook_secret` AES-256-GCM encrypted with `PAYMENT_SECRETS_KEY` (write-only; never returned). Orders use only the session society's keys. Webhook URL per society: `/api/webhooks/razorpay/<societyId>` (events `payment.captured`, `order.paid`, `payment.failed`), HMAC-verified with that society's secret, de-duplicated by `x-razorpay-event-id`. Rotating `PAYMENT_SECRETS_KEY` makes saved keys unreadable — societies must re-enter them.
+
+**Offline methods:** UPI QR image / UPI ID and bank details (`society_payment_methods`, `society_bank_accounts`). Resident UTR submissions are `pending_verification` until staff approve; a UTR can be live only once per society. QR images and proofs go to object storage; type is decided by magic bytes.
+
+**Permissions:** `maintenance.view_all` (read), `maintenance.generate` (bills, cancel, apply advances), `maintenance.collect` (record/approve/reject, gateway sync), `maintenance.configure` (heads, payment settings), `accounting.approve_entry` (payment reversal).

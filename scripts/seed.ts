@@ -27,6 +27,7 @@ async function seed() {
     { code: "maintenance.generate", module: "maintenance", description: "Generate monthly maintenance demands" },
     { code: "maintenance.collect", module: "maintenance", description: "Record and approve payments" },
     { code: "maintenance.view_all", module: "maintenance", description: "View maintenance demands and payments" },
+    { code: "maintenance.configure", module: "maintenance", description: "Manage maintenance heads and payment collection settings (UPI, bank, Razorpay)" },
     { code: "accounting.view", module: "accounting", description: "View chart of accounts and general ledger" },
     { code: "accounting.create_entry", module: "accounting", description: "Create journal entries" },
     { code: "accounting.approve_entry", module: "accounting", description: "Approve maker-checker journal entries" },

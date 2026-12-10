@@ -7,13 +7,13 @@ import {
   flats,
   buildings,
   wings,
-  residents,
   flatOccupancies,
   societies,
   societyLimits,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { provisionFlatPortalAccount } from "@/lib/services/provisioning";
+import { findOrCreateResident } from "@/lib/services/residents";
 import { logSocietyAction } from "@/lib/audit";
 
 interface ParsedFlatRow {
@@ -346,27 +346,24 @@ export async function POST(request: NextRequest) {
           .returning();
 
         // Provision flat portal account with temporary password
-        const fullFlatIdentifier = row.wingCode ? `${row.wingCode}${row.flatNumber}` : row.flatNumber;
+        // Tower / wing codes are added to the login by provisionFlatPortalAccount itself.
         const { account: portalAccount, temporaryPassword } = await provisionFlatPortalAccount(tx, {
           societyId: staff.societyId,
           flatId: newFlat.id,
           societyCode: societyRecord.code,
-          flatNumber: fullFlatIdentifier,
+          flatNumber: newFlat.flatNumber,
           adminUserId: staff.id,
           ipAddress,
         });
 
         // If owner name provided, create resident and assign as strictly single owner
         if (row.ownerName) {
-          const [newResident] = await tx
-            .insert(residents)
-            .values({
-              societyId: staff.societyId,
-              fullName: row.ownerName,
-              phone: row.ownerPhone || null,
-              email: row.ownerEmail || null,
-            })
-            .returning();
+          // One owner of several flats stays one resident record.
+          const { resident: newResident } = await findOrCreateResident(tx, staff.societyId, {
+            fullName: row.ownerName,
+            phone: row.ownerPhone || null,
+            email: row.ownerEmail || null,
+          });
 
           await tx.insert(flatOccupancies).values({
             societyId: staff.societyId,

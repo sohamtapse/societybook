@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Building2, ShieldCheck, ArrowUpRight, Activity } from "lucide-react";
 import { purgeExpiredAuditLogs } from "@/lib/audit";
+import { formatDateTimeIST } from "@/lib/format/date";
 
 export const instant = false;
 
@@ -145,13 +146,7 @@ export default async function PlatformDashboardPage() {
                     {log.action}
                   </span>
                   <span className="text-zinc-400 dark:text-zinc-500 text-[11px] font-mono shrink-0">
-                    {log.createdAt
-                      ? new Date(log.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          second: "2-digit",
-                        })
-                      : ""}
+                    {formatDateTimeIST(log.createdAt, "")}
                   </span>
                 </div>
               ))}
