@@ -40,6 +40,8 @@ export const societySettings = pgTable(
     receiptPrefix: varchar("receipt_prefix", { length: 16 }).notNull().default("REC"),
     voucherPrefix: varchar("voucher_prefix", { length: 16 }).notNull().default("JV"),
     residentComplaintsVisible: boolean("resident_complaints_visible").notNull().default(true),
+    /** Maker-checker for expenses: when on, the user who created a bill cannot approve it. */
+    expenseMakerChecker: boolean("expense_maker_checker").notNull().default(false),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [

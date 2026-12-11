@@ -16,6 +16,7 @@ import {
   Menu,
   X,
   ShieldCheck,
+  Wallet,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
@@ -143,6 +144,12 @@ export function AdminShell({ children }: AdminShellProps) {
       href: "/admin/payments",
       icon: CreditCard,
       requiredAny: ["maintenance.view_all", "maintenance.collect"],
+    },
+    {
+      label: "Expenses & Funds",
+      href: "/admin/expenses",
+      icon: Wallet,
+      requiredAny: ["expenses.view", "funds.view"],
     },
   ].filter((item) => hasAny(item.requiredAny));
 

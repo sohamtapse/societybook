@@ -198,3 +198,30 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 **Offline methods:** UPI QR image / UPI ID and bank details (`society_payment_methods`, `society_bank_accounts`). Resident UTR submissions are `pending_verification` until staff approve; a UTR can be live only once per society. QR images and proofs go to object storage; type is decided by magic bytes.
 
 **Permissions:** `maintenance.view_all` (read), `maintenance.generate` (bills, cancel, apply advances), `maintenance.collect` (record/approve/reject, gateway sync), `maintenance.configure` (heads, payment settings), `accounting.approve_entry` (payment reversal).
+
+## Milestone 5 — Expenses, vendor payments & funds notes
+
+**Deploy order:** `npm run db:accounting-safeguards` → `npm run db:collections` → `npm run db:expenses` → deploy code.
+`db/sql/expenses_schema.sql` is idempotent. It extends `vendors` (bank / UPI details, default expense ledger), `bills` and `fund_transactions`, adds `vendor_payments` and `vendor_payment_allocations`, `society_settings.expense_maker_checker`, guard triggers and the six M5 permissions. `npx tsx scripts/check-schema-drift.ts` compares the Drizzle schema with the live database.
+
+**Bills** (`lib/services/expenses/bills.ts`), two kinds:
+- *Vendor bill* (pay later): draft → pending_approval → approved → partially_paid / paid. Approval posts `PUR/<FY>/n`: Dr expense ledger (fund dimension when a fund ledger is charged) — Cr Sundry Creditors (vendor).
+- *Paid expense*: approval posts `EXP/<FY>/n`: Dr expense — Cr Cash/Bank (with a vendor it is routed through Sundry Creditors, 4 lines) → status `paid`.
+- Nothing is posted before approval. Drafts and rejected bills can be edited or deleted; editing returns the bill to draft. A posted bill can only be cancelled (reversal entry, reason required) and only once no live payment allocation remains. Each approved bill gets a reference number `EXP/<FY>/n`. A vendor's invoice number is unique per vendor, case-insensitive, ignoring cancelled bills.
+- Charging a fund ledger checks that the fund holds enough money at approval.
+- Maker-checker (Settings → Expense Approval Policy, off by default): when on, the person who entered a bill cannot approve it.
+- Documents: PDF/PNG/JPEG/WebP up to 5 MB, at most 10 per bill, type checked from the file's bytes. Documents cannot be removed once the bill is posted.
+
+**Vendor payments** (`vendor-payments.ts`): `PV/<FY>/n`, Dr Sundry Creditors (vendor) — Cr Cash/Bank, document `VP/<FY>/n`. Settles bills oldest due date first, or a chosen split; any remainder stays as an advance, which can be applied later. Cheque and bank transfer need a cheque number / UTR. Requests are idempotent. Reversal posts a mirror entry, releases the allocations and re-opens the bills. Bill paid status is derived from live allocations, never stored separately.
+
+**Funds** (`funds.ts`): a contribution is Dr counter — Cr fund ledger; a utilization is Dr fund — Cr counter; a transfer is Dr source fund — Cr target fund. Each is `FND/<FY>/n` with document `FT/<FY>/n`. A fund's balance is the balance of its control ledger for that fund, computed from journal lines. Utilizations, transfers and reversals cannot take a fund below zero. The fund statement shows opening balance, every movement including bills charged to the fund, a running balance and the closing balance.
+
+**Reports:** expense by category (from the ledger, so cancelled bills net to zero), payables aging (not due / 1–30 / 31–60 / 61–90 / 90+ days), and the overview numbers.
+
+**Permissions:** `expenses.view`, `expenses.create` (vendors, bills, documents), `expenses.approve` (approve/reject/cancel bills, reverse vendor payments), `expenses.pay` (vendor payments, applying advances), `funds.view`, `funds.manage` (funds, fund movements and their reversals).
+
+**UI:** `/admin/expenses` (sidebar "Expenses & Funds"): Overview · Bills & expenses · Vendor payments · Vendors · Funds. Tabs and buttons follow the permissions above.
+
+**Tests:** `tests/milestone5.test.ts` (service tests on the database) and `scripts/verify-m5-routes.ts` (live HTTP checks: RBAC, tenant isolation, workflow, documents, ledger invariants; cleans up after itself).
+
+**Deferred:** recurring expenses (listed under the brief's expense features, but not in the M5 milestone list) are not built. There are no templates that create monthly bills such as security or lift AMC automatically. Expense categories are the chart of accounts' expense ledgers.

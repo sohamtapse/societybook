@@ -9,7 +9,8 @@
     "lint": "eslint",
     "test": "vitest run",
     "db:accounting-safeguards": "tsx scripts/apply-accounting-safeguards.ts",
-    "db:collections": "tsx scripts/apply-sql.ts db/sql/collections_schema.sql"
+    "db:collections": "tsx scripts/apply-sql.ts db/sql/collections_schema.sql",
+    "db:expenses": "tsx scripts/apply-sql.ts db/sql/expenses_schema.sql"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1167.0",

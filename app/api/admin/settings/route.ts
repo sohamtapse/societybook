@@ -13,6 +13,8 @@ const updateSettingsSchema = z.object({
   receiptPrefix: z.string().min(1).max(16).default("REC"),
   voucherPrefix: z.string().min(1).max(16).default("JV"),
   residentComplaintsVisible: z.boolean().default(true),
+  // Optional so older clients that omit it leave the current value unchanged.
+  expenseMakerChecker: z.boolean().optional(),
 });
 
 export async function GET(_request: NextRequest) {

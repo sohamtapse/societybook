@@ -73,6 +73,7 @@ export default async function AdminSettingsPage() {
       voucherPrefix: settings.voucherPrefix,
       overdueInterestRateAnnual: settings.overdueInterestRateAnnual,
       residentComplaintsVisible: settings.residentComplaintsVisible,
+      expenseMakerChecker: settings.expenseMakerChecker,
     },
   };
 

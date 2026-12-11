@@ -11,6 +11,7 @@ import {
   FileText,
   Loader2,
   Save,
+  ShieldCheck,
 } from "lucide-react";
 
 export interface SocietySettingsData {
@@ -30,6 +31,7 @@ export interface SocietySettingsData {
     voucherPrefix: string;
     overdueInterestRateAnnual: string;
     residentComplaintsVisible: boolean;
+    expenseMakerChecker: boolean;
   };
 }
 
@@ -41,6 +43,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
   const [voucherPrefix, setVoucherPrefix] = useState(settings.voucherPrefix);
   const [interestRate, setInterestRate] = useState(settings.overdueInterestRateAnnual);
   const [complaintsVisible, setComplaintsVisible] = useState(settings.residentComplaintsVisible);
+  const [makerChecker, setMakerChecker] = useState(settings.expenseMakerChecker);
   const [startMonth, setStartMonth] = useState(String(settings.financialYearStartMonth));
   const [startDay, setStartDay] = useState(String(settings.financialYearStartDay));
 
@@ -61,6 +64,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
           voucherPrefix: voucherPrefix.trim().toUpperCase(),
           overdueInterestRateAnnual: interestRate.trim(),
           residentComplaintsVisible: complaintsVisible,
+          expenseMakerChecker: makerChecker,
         }),
       });
 
@@ -203,6 +207,30 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
               <span className="text-[10px] text-zinc-400 mt-1 block">Maharashtra model bye-laws default: 18-21%</span>
             </div>
           </div>
+        </div>
+
+        {/* Expense approval policy */}
+        <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            <span>Expense Approval Policy</span>
+          </div>
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={makerChecker}
+              onChange={(e) => setMakerChecker(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-emerald-600"
+            />
+            <span>
+              <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Maker-checker for bills and expenses
+              </span>
+              <span className="block text-[11px] text-zinc-500 mt-0.5">
+                When on, the person who enters a bill cannot approve it. A second authorised person must approve it before it is posted to the books.
+              </span>
+            </span>
+          </label>
         </div>
 
         {/* Action Button */}
