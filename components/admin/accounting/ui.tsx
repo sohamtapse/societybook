@@ -18,6 +18,8 @@ export interface Account {
   isSystemAccount: boolean;
   systemKey: string | null;
   isActive: boolean;
+  /** cash | bank: shown in the cash book / bank book; bank ledgers can be reconciled. */
+  cashBankType?: "cash" | "bank" | null;
 }
 
 export interface Period {

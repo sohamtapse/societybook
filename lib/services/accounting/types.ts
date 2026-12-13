@@ -12,6 +12,7 @@ export const SOURCE_TYPES = [
   "bill",
   "vendor_payment",
   "fund_transaction",
+  "bank_adjustment",
   "year_closing",
   "reversal",
 ] as const;

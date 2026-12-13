@@ -630,8 +630,10 @@ export function BillDetailModal({
   }
 
   async function upload(file: File) {
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("That file is larger than 5 MB.");
+    // Photos are compressed on the server, so they may be larger than PDFs (the server re-checks both).
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (isPdf ? file.size > 5 * 1024 * 1024 : file.size > 15 * 1024 * 1024) {
+      toast.error(isPdf ? "PDFs must be under 5 MB." : "Photos must be under 15 MB.");
       return;
     }
     const form = new FormData();
@@ -791,7 +793,7 @@ export function BillDetailModal({
             )}
           </div>
           {d.attachments.length === 0 ? (
-            <p className="text-[11px] text-zinc-500">No documents. PDF, PNG, JPEG or WebP up to 5 MB each.</p>
+            <p className="text-[11px] text-zinc-500">No documents. PDF up to 5 MB, or a photo (PNG, JPEG, WebP) up to 15 MB, which is compressed on upload.</p>
           ) : (
             <ul className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-800">
               {d.attachments.map((a) => (

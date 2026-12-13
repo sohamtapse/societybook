@@ -17,6 +17,7 @@ import {
   X,
   ShieldCheck,
   Wallet,
+  FileBarChart,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
@@ -150,6 +151,12 @@ export function AdminShell({ children }: AdminShellProps) {
       href: "/admin/expenses",
       icon: Wallet,
       requiredAny: ["expenses.view", "funds.view"],
+    },
+    {
+      label: "Reports & Reconciliation",
+      href: "/admin/reports",
+      icon: FileBarChart,
+      requiredAny: ["accounting.view", "accounting.view_balance_sheet", "bank.reconcile", "bank.reconcile_approve"],
     },
   ].filter((item) => hasAny(item.requiredAny));
 

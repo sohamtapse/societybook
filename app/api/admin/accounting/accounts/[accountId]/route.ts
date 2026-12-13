@@ -12,6 +12,7 @@ const patchSchema = z
     requiresFlat: z.boolean().optional(),
     requiresVendor: z.boolean().optional(),
     requiresFund: z.boolean().optional(),
+    cashBankType: z.enum(["cash", "bank"]).nullish(),
   })
   .refine((v) => Object.keys(v).length > 0, "No fields to update");
 

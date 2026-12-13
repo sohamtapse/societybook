@@ -14,6 +14,7 @@ const createSchema = z.object({
   requiresFlat: z.boolean().optional(),
   requiresVendor: z.boolean().optional(),
   requiresFund: z.boolean().optional(),
+  cashBankType: z.enum(["cash", "bank"]).nullish(),
 });
 
 export async function GET(request: NextRequest) {

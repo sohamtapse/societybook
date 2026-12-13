@@ -1,6 +1,6 @@
 import { and, asc, count, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { chartOfAccounts, journalLines } from "@/db/schema";
+import { bankStatementImports, chartOfAccounts, journalLines } from "@/db/schema";
 import { AccountingError } from "@/lib/accounting/errors";
 import { DEFAULT_COA_TEMPLATE, type AccountType } from "@/lib/accounting/coa-template";
 import { logSocietyAction } from "@/lib/audit";
@@ -59,6 +59,7 @@ export async function seedChartOfAccounts(
           requiresFund: t.requiresFund ?? false,
           isSystemAccount: t.isSystemAccount ?? false,
           systemKey: t.systemKey ?? null,
+          cashBankType: t.cashBankType ?? null,
         })
         .returning({ id: chartOfAccounts.id });
       idByCode.set(t.code, row.id);
@@ -90,7 +91,33 @@ export interface CreateAccountInput {
   requiresFlat?: boolean;
   requiresVendor?: boolean;
   requiresFund?: boolean;
+  /** cash | bank: the ledger appears in the cash book / bank book (bank ledgers can be reconciled). */
+  cashBankType?: CashBankType | null;
   userId: string;
+}
+
+export type CashBankType = "cash" | "bank";
+
+/** A cash/bank ledger must be a plain asset ledger without subledger dimensions. */
+function assertCashBankShape(a: {
+  cashBankType: string | null;
+  accountType: string;
+  isGroup: boolean;
+  requiresFlat: boolean;
+  requiresVendor: boolean;
+  requiresFund: boolean;
+}) {
+  if (!a.cashBankType) return;
+  if (a.cashBankType !== "cash" && a.cashBankType !== "bank") {
+    throw new AccountingError("cashBankType must be cash or bank", "INVALID_FLAGS", 400);
+  }
+  if (a.accountType !== "asset" || a.isGroup || a.requiresFlat || a.requiresVendor || a.requiresFund) {
+    throw new AccountingError(
+      "Only a plain asset ledger (not a group, no flat/vendor/fund dimension) can be a cash or bank ledger",
+      "INVALID_FLAGS",
+      422
+    );
+  }
 }
 
 export async function createAccount(input: CreateAccountInput) {
@@ -103,6 +130,14 @@ export async function createAccount(input: CreateAccountInput) {
   if (isGroup && requires) {
     throw new AccountingError("Group accounts cannot require subledger dimensions", "INVALID_FLAGS", 422);
   }
+  assertCashBankShape({
+    cashBankType: input.cashBankType ?? null,
+    accountType: input.accountType,
+    isGroup,
+    requiresFlat: !!input.requiresFlat,
+    requiresVendor: !!input.requiresVendor,
+    requiresFund: !!input.requiresFund,
+  });
 
   const account = await db.transaction(async (tx) => {
     if (input.parentAccountId) {
@@ -141,6 +176,7 @@ export async function createAccount(input: CreateAccountInput) {
         requiresFlat: input.requiresFlat ?? false,
         requiresVendor: input.requiresVendor ?? false,
         requiresFund: input.requiresFund ?? false,
+        cashBankType: input.cashBankType ?? null,
       })
       .returning();
     return row;
@@ -166,6 +202,7 @@ export interface UpdateAccountInput {
   requiresFlat?: boolean;
   requiresVendor?: boolean;
   requiresFund?: boolean;
+  cashBankType?: CashBankType | null;
   userId: string;
 }
 
@@ -207,9 +244,37 @@ export async function updateAccount(input: UpdateAccountInput) {
         );
       }
     }
+    const merged = {
+      cashBankType: input.cashBankType !== undefined ? input.cashBankType : acc.cashBankType,
+      accountType: acc.accountType,
+      isGroup: acc.isGroup,
+      requiresFlat: input.requiresFlat ?? acc.requiresFlat,
+      requiresVendor: input.requiresVendor ?? acc.requiresVendor,
+      requiresFund: input.requiresFund ?? acc.requiresFund,
+    };
+    if (merged.cashBankType !== acc.cashBankType) {
+      if (acc.systemKey === "cash" || acc.systemKey === "bank") {
+        throw new AccountingError("The system cash and bank ledgers keep their type", "SYSTEM_ACCOUNT", 422);
+      }
+      if (acc.cashBankType === "bank") {
+        const [{ n }] = await tx
+          .select({ n: count() })
+          .from(bankStatementImports)
+          .where(and(eq(bankStatementImports.societyId, input.societyId), eq(bankStatementImports.accountId, acc.id)));
+        if (n > 0) {
+          throw new AccountingError(
+            "This bank ledger has imported bank statements, so it must stay a bank ledger",
+            "ACCOUNT_IN_USE",
+            422
+          );
+        }
+      }
+    }
+    assertCashBankShape(merged);
     const [row] = await tx
       .update(chartOfAccounts)
       .set({
+        cashBankType: merged.cashBankType,
         name: input.name?.trim() ?? acc.name,
         isActive: input.isActive ?? acc.isActive,
         requiresFlat: input.requiresFlat ?? acc.requiresFlat,

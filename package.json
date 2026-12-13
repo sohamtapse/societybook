@@ -10,7 +10,8 @@
     "test": "vitest run",
     "db:accounting-safeguards": "tsx scripts/apply-accounting-safeguards.ts",
     "db:collections": "tsx scripts/apply-sql.ts db/sql/collections_schema.sql",
-    "db:expenses": "tsx scripts/apply-sql.ts db/sql/expenses_schema.sql"
+    "db:expenses": "tsx scripts/apply-sql.ts db/sql/expenses_schema.sql",
+    "db:reporting": "tsx scripts/apply-sql.ts db/sql/reporting_schema.sql"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1167.0",
@@ -27,10 +28,12 @@
     "lucide-react": "^1.72.0",
     "next": "16.4.6",
     "next-themes": "^0.4.6",
+    "pdfmake": "^0.3.16",
     "react": "19.3.0",
     "react-dom": "19.3.0",
+    "sharp": "^0.35.6",
     "ws": "^8.23.0",
-    "xlsx": "^0.18.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.6.7"
   },
   "devDependencies": {

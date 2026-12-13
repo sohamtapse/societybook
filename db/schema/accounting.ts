@@ -13,6 +13,7 @@ import {
   unique,
   foreignKey,
   check,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { societies } from "./platform";
@@ -102,11 +103,17 @@ export const chartOfAccounts = pgTable(
     isSystemAccount: boolean("is_system_account").notNull().default(false),
     // Stable key other modules use to locate well-known accounts (e.g. maintenance_receivable)
     systemKey: varchar("system_key", { length: 64 }),
+    /** cash | bank: the ledger is a cash book / bank book (and can be bank-reconciled). */
+    cashBankType: varchar("cash_bank_type", { length: 8 }),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique("chart_of_accounts_society_id_id_uq").on(table.societyId, table.id),
+    check(
+      "chart_of_accounts_cash_bank_chk",
+      sql`${table.cashBankType} IS NULL OR (${table.cashBankType} IN ('cash','bank') AND ${table.accountType} = 'asset' AND NOT ${table.isGroup} AND NOT ${table.requiresFlat} AND NOT ${table.requiresVendor} AND NOT ${table.requiresFund})`
+    ),
     foreignKey({
       columns: [table.societyId, table.parentAccountId],
       foreignColumns: [table.societyId, table.id],
@@ -321,6 +328,7 @@ export const journalLines = pgTable(
       foreignColumns: [societyFunds.societyId, societyFunds.id],
       name: "journal_lines_fund_fk",
     }).onDelete("restrict"),
+    unique("journal_lines_society_id_id_uq").on(table.societyId, table.id),
     uniqueIndex("journal_lines_entry_line_uq").on(
       table.societyId,
       table.journalEntryId,
@@ -720,13 +728,27 @@ export const bankStatementImports = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "restrict" }),
-    bankAccountId: uuid("bank_account_id").notNull(),
+    /** The bank ledger (chart_of_accounts, cash_bank_type = 'bank') this statement belongs to. */
+    accountId: uuid("account_id").notNull(),
+    /** Optional link to the society's bank account details (display only). */
+    bankAccountId: uuid("bank_account_id"),
     fileName: varchar("file_name", { length: 255 }).notNull(),
     fileObjectKey: text("file_object_key"),
+    fileSha256: varchar("file_sha256", { length: 64 }).notNull(),
+    fileMime: varchar("file_mime", { length: 128 }),
+    columnMapping: jsonb("column_mapping"),
     statementFromDate: date("statement_from_date").notNull(),
     statementToDate: date("statement_to_date").notNull(),
     openingBalance: numeric("opening_balance", { precision: 14, scale: 2 }),
     closingBalance: numeric("closing_balance", { precision: 14, scale: 2 }),
+    rowCount: integer("row_count").notNull().default(0),
+    totalDebit: numeric("total_debit", { precision: 14, scale: 2 }).notNull().default("0"),
+    totalCredit: numeric("total_credit", { precision: 14, scale: 2 }).notNull().default("0"),
+    status: varchar("status", { length: 16 }).notNull().default("active"), // active | discarded
+    discardedAt: timestamp("discarded_at", { withTimezone: true }),
+    discardedByUserId: uuid("discarded_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    discardReason: text("discard_reason"),
+    notes: text("notes"),
     importedByUserId: uuid("imported_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -739,44 +761,19 @@ export const bankStatementImports = pgTable(
       foreignColumns: [societyBankAccounts.societyId, societyBankAccounts.id],
       name: "bank_statement_imports_bank_fk",
     }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.accountId],
+      foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
+      name: "bank_statement_imports_account_fk",
+    }).onDelete("restrict"),
     index("bank_statement_imports_society_idx").on(table.societyId),
-  ]
-);
-
-export const bankStatementTransactions = pgTable(
-  "bank_statement_transactions",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    societyId: uuid("society_id")
-      .notNull()
-      .references(() => societies.id, { onDelete: "restrict" }),
-    importId: uuid("import_id").notNull(),
-    transactionDate: date("transaction_date").notNull(),
-    description: text("description").notNull(),
-    referenceNumber: varchar("reference_number", { length: 128 }),
-    debit: numeric("debit", { precision: 14, scale: 2 }).notNull().default("0.00"),
-    credit: numeric("credit", { precision: 14, scale: 2 }).notNull().default("0.00"),
-    balance: numeric("balance", { precision: 14, scale: 2 }),
-    matchStatus: varchar("match_status", { length: 32 }).notNull().default("unmatched"), // unmatched | matched | ambiguous | ignored
-    matchedJournalEntryId: uuid("matched_journal_entry_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.societyId, table.importId],
-      foreignColumns: [bankStatementImports.societyId, bankStatementImports.id],
-      name: "bank_stmt_txns_import_fk",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.societyId, table.matchedJournalEntryId],
-      foreignColumns: [journalEntries.societyId, journalEntries.id],
-      name: "bank_stmt_txns_journal_fk",
-    }).onDelete("set null"),
-    index("bank_stmt_txns_society_import_idx").on(table.societyId, table.importId),
-    check(
-      "bank_stmt_txns_nonneg_chk",
-      sql`${table.debit} >= 0 AND ${table.credit} >= 0`
-    ),
+    index("bank_statement_imports_account_idx").on(table.societyId, table.accountId, table.statementFromDate),
+    uniqueIndex("bank_statement_imports_file_uq")
+      .on(table.societyId, table.accountId, table.fileSha256)
+      .where(sql`status = 'active'`),
+    check("bank_statement_imports_status_chk", sql`${table.status} IN ('active','discarded')`),
+    check("bank_statement_imports_dates_chk", sql`${table.statementToDate} >= ${table.statementFromDate}`),
+    check("bank_statement_imports_discard_chk", sql`(${table.status} = 'discarded') = (${table.discardedAt} IS NOT NULL)`),
   ]
 );
 
@@ -787,7 +784,8 @@ export const bankReconciliations = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "restrict" }),
-    bankAccountId: uuid("bank_account_id").notNull(),
+    accountId: uuid("account_id").notNull(),
+    bankAccountId: uuid("bank_account_id"),
     importId: uuid("import_id"),
     asOfDate: date("as_of_date").notNull(),
     statementClosingBalance: numeric("statement_closing_balance", {
@@ -802,18 +800,31 @@ export const bankReconciliations = pgTable(
       precision: 14,
       scale: 2,
     }).notNull(),
-    status: varchar("status", { length: 32 }).notNull().default("draft"), // draft | approved
+    status: varchar("status", { length: 32 }).notNull().default("approved"), // approved | reopened
+    /** Snapshot of the reconciliation statement (all reconciling items) at approval. */
+    report: jsonb("report"),
+    notes: text("notes"),
+    preparedByUserId: uuid("prepared_by_user_id").references(() => users.id, { onDelete: "set null" }),
     approvedByUserId: uuid("approved_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
+    reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+    reopenedByUserId: uuid("reopened_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    reopenReason: text("reopen_reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    unique("bank_reconciliations_society_id_id_uq").on(table.societyId, table.id),
     foreignKey({
       columns: [table.societyId, table.bankAccountId],
       foreignColumns: [societyBankAccounts.societyId, societyBankAccounts.id],
       name: "bank_reconciliations_bank_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.accountId],
+      foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
+      name: "bank_reconciliations_account_fk",
     }).onDelete("restrict"),
     foreignKey({
       columns: [table.societyId, table.importId],
@@ -821,6 +832,148 @@ export const bankReconciliations = pgTable(
       name: "bank_reconciliations_import_fk",
     }).onDelete("set null"),
     index("bank_reconciliations_society_idx").on(table.societyId, table.asOfDate),
+    uniqueIndex("bank_reconciliations_live_uq")
+      .on(table.societyId, table.accountId, table.asOfDate)
+      .where(sql`status = 'approved'`),
+    check("bank_reconciliations_status_chk", sql`${table.status} IN ('approved','reopened')`),
+    check(
+      "bank_reconciliations_approved_chk",
+      sql`${table.approvedAt} IS NOT NULL AND ${table.report} IS NOT NULL AND ${table.reconcilingDifference} = 0`
+    ),
+    check("bank_reconciliations_reopen_chk", sql`(${table.status} = 'reopened') = (${table.reopenedAt} IS NOT NULL)`),
+  ]
+);
+
+export const bankStatementTransactions = pgTable(
+  "bank_statement_transactions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    importId: uuid("import_id").notNull(),
+    accountId: uuid("account_id").notNull(),
+    rowNumber: integer("row_number").notNull(),
+    transactionDate: date("transaction_date").notNull(),
+    description: text("description").notNull(),
+    referenceNumber: varchar("reference_number", { length: 128 }),
+    debit: numeric("debit", { precision: 14, scale: 2 }).notNull().default("0.00"),
+    credit: numeric("credit", { precision: 14, scale: 2 }).notNull().default("0.00"),
+    balance: numeric("balance", { precision: 14, scale: 2 }),
+    matchStatus: varchar("match_status", { length: 32 }).notNull().default("unmatched"), // unmatched | suggested | ambiguous | matched | ignored
+    ignoreReason: text("ignore_reason"),
+    ignoredByUserId: uuid("ignored_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    ignoredAt: timestamp("ignored_at", { withTimezone: true }),
+    /** Set when an approved reconciliation covers this row: its match state is then frozen. */
+    reconciliationId: uuid("reconciliation_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("bank_statement_transactions_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.importId],
+      foreignColumns: [bankStatementImports.societyId, bankStatementImports.id],
+      name: "bank_stmt_txns_import_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.accountId],
+      foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
+      name: "bank_stmt_txns_account_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.reconciliationId],
+      foreignColumns: [bankReconciliations.societyId, bankReconciliations.id],
+      name: "bank_stmt_txns_reconciliation_fk",
+    }).onDelete("restrict"),
+    index("bank_stmt_txns_society_import_idx").on(table.societyId, table.importId),
+    index("bank_stmt_txns_account_date_idx").on(table.societyId, table.accountId, table.transactionDate),
+    uniqueIndex("bank_stmt_txns_import_row_uq").on(table.societyId, table.importId, table.rowNumber),
+    check(
+      "bank_stmt_txns_nonneg_chk",
+      sql`${table.debit} >= 0 AND ${table.credit} >= 0`
+    ),
+    check("bank_stmt_txns_one_side_chk", sql`(${table.debit} > 0) <> (${table.credit} > 0)`),
+    check(
+      "bank_stmt_txns_status_chk",
+      sql`${table.matchStatus} IN ('unmatched','suggested','ambiguous','matched','ignored')`
+    ),
+    check(
+      "bank_stmt_txns_ignore_chk",
+      sql`(${table.matchStatus} = 'ignored') = (${table.ignoredAt} IS NOT NULL AND ${table.ignoreReason} IS NOT NULL)`
+    ),
+  ]
+);
+
+/**
+ * Statement row <-> book (journal) line matches. 'suggested' come from auto-matching and never
+ * clear anything; 'confirmed' (an explicit user action) clear both sides. A removed confirmed match
+ * stays for the audit trail.
+ */
+export const bankStatementMatches = pgTable(
+  "bank_statement_matches",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    /** null only for 'opening' clearances (book items already reflected in the first statement's opening balance). */
+    statementTransactionId: uuid("statement_transaction_id"),
+    /** The bank ledger: same as the statement row's and the journal line's account. */
+    accountId: uuid("account_id").notNull(),
+    journalLineId: uuid("journal_line_id").notNull(),
+    journalEntryId: uuid("journal_entry_id").notNull(),
+    amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    status: varchar("status", { length: 16 }).notNull(), // suggested | confirmed
+    method: varchar("method", { length: 16 }).notNull(), // auto | manual | adjustment | opening
+    score: integer("score"),
+    /** For 'opening' clearances: the date the item is treated as cleared. */
+    clearedOn: date("cleared_on"),
+    note: text("note"),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    confirmedByUserId: uuid("confirmed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    removedByUserId: uuid("removed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.statementTransactionId],
+      foreignColumns: [bankStatementTransactions.societyId, bankStatementTransactions.id],
+      name: "bank_statement_matches_stmt_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.journalLineId],
+      foreignColumns: [journalLines.societyId, journalLines.id],
+      name: "bank_statement_matches_line_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.journalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "bank_statement_matches_entry_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.accountId],
+      foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
+      name: "bank_statement_matches_account_fk",
+    }).onDelete("restrict"),
+    index("bank_statement_matches_account_idx").on(table.societyId, table.accountId),
+    uniqueIndex("bank_statement_matches_line_live_uq")
+      .on(table.societyId, table.journalLineId)
+      .where(sql`status = 'confirmed' AND removed_at IS NULL`),
+    uniqueIndex("bank_statement_matches_suggest_uq")
+      .on(table.societyId, table.statementTransactionId, table.journalLineId)
+      .where(sql`status = 'suggested'`),
+    index("bank_statement_matches_stmt_idx").on(table.societyId, table.statementTransactionId),
+    check("bank_statement_matches_amount_chk", sql`${table.amount} > 0`),
+    check("bank_statement_matches_status_chk", sql`${table.status} IN ('suggested','confirmed')`),
+    check("bank_statement_matches_method_chk", sql`${table.method} IN ('auto','manual','adjustment','opening')`),
+    check(
+      "bank_statement_matches_opening_chk",
+      sql`(${table.statementTransactionId} IS NULL) = (${table.method} = 'opening') AND (${table.method} <> 'opening' OR (${table.status} = 'confirmed' AND ${table.clearedOn} IS NOT NULL))`
+    ),
+    check("bank_statement_matches_confirm_chk", sql`(${table.status} = 'confirmed') = (${table.confirmedAt} IS NOT NULL)`),
+    check("bank_statement_matches_removed_chk", sql`${table.removedAt} IS NULL OR ${table.status} = 'confirmed'`),
   ]
 );
 

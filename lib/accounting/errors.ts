@@ -7,7 +7,9 @@ export class AccountingError extends Error {
   constructor(
     message: string,
     public readonly code: string = "ACCOUNTING_ERROR",
-    public readonly status: number = 422
+    public readonly status: number = 422,
+    /** Optional structured detail returned to the client (e.g. row-level validation errors). */
+    public readonly details?: Record<string, unknown>
   ) {
     super(message);
     this.name = "AccountingError";
@@ -37,7 +39,10 @@ export function accountingErrorResponse(error: unknown, label: string): Response
     return Response.json({ error: error.message }, { status: 403 });
   }
   if (error instanceof AccountingError) {
-    return Response.json({ error: error.message, code: error.code }, { status: error.status });
+    return Response.json(
+      { error: error.message, code: error.code, ...(error.details ? { details: error.details } : {}) },
+      { status: error.status }
+    );
   }
   if (error instanceof SecretsConfigError) {
     console.error(`${label}: ${error.message}`);

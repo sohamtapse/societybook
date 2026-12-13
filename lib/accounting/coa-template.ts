@@ -19,14 +19,16 @@ export interface CoaTemplateEntry {
   isSystemAccount?: boolean;
   /** Stable key used by other modules to find this account (e.g. posting maintenance demands). */
   systemKey?: string;
+  /** cash | bank ledger (cash book / bank book, bank reconciliation). */
+  cashBankType?: "cash" | "bank";
 }
 
 export const DEFAULT_COA_TEMPLATE: CoaTemplateEntry[] = [
   // ---- Assets
   { code: "1000", name: "Assets", accountType: "asset", isGroup: true },
   { code: "1100", name: "Cash & Bank", accountType: "asset", parentCode: "1000", isGroup: true },
-  { code: "1101", name: "Cash in Hand", accountType: "asset", parentCode: "1100", isSystemAccount: true, systemKey: "cash" },
-  { code: "1102", name: "Bank Account", accountType: "asset", parentCode: "1100", isSystemAccount: true, systemKey: "bank" },
+  { code: "1101", name: "Cash in Hand", accountType: "asset", parentCode: "1100", isSystemAccount: true, systemKey: "cash", cashBankType: "cash" },
+  { code: "1102", name: "Bank Account", accountType: "asset", parentCode: "1100", isSystemAccount: true, systemKey: "bank", cashBankType: "bank" },
   { code: "1200", name: "Receivables", accountType: "asset", parentCode: "1000", isGroup: true },
   { code: "1201", name: "Maintenance Receivable", accountType: "asset", parentCode: "1200", requiresFlat: true, isSystemAccount: true, systemKey: "maintenance_receivable" },
   { code: "1202", name: "Interest Receivable on Overdue Dues", accountType: "asset", parentCode: "1200", requiresFlat: true, isSystemAccount: true, systemKey: "interest_receivable" },

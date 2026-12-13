@@ -129,6 +129,8 @@ export function AccountsPanel({ data, perms, refresh }: PanelProps) {
                   {a.requiresFlat && <Badge tone="blue">per flat</Badge>}
                   {a.requiresVendor && <Badge tone="violet">per vendor</Badge>}
                   {a.requiresFund && <Badge tone="amber">per fund</Badge>}
+                  {a.cashBankType === "cash" && <Badge tone="emerald">cash book</Badge>}
+                  {a.cashBankType === "bank" && <Badge tone="emerald">bank book</Badge>}
                 </div>
               </td>
               <td className={`${tdCls} text-right`}>
@@ -199,7 +201,9 @@ function AddAccountModal({
     parentAccountId: "",
     isGroup: false,
     tracks: "" as "" | "flat" | "vendor" | "fund",
+    book: "" as "" | "cash" | "bank",
   });
+  const canBeBook = form.accountType === "asset" && !form.isGroup && form.tracks === "";
   const [loading, setLoading] = useState(false);
 
   const groups = accounts.filter((a) => a.isGroup && a.isActive && a.accountType === form.accountType);
@@ -219,6 +223,7 @@ function AddAccountModal({
           requiresFlat: !form.isGroup && form.tracks === "flat",
           requiresVendor: !form.isGroup && form.tracks === "vendor",
           requiresFund: !form.isGroup && form.tracks === "fund",
+          cashBankType: canBeBook && form.book ? form.book : null,
         },
       });
       toast.success(`Account ${form.code.trim()} added`);
@@ -293,6 +298,15 @@ function AddAccountModal({
             </select>
           </Field>
         )}
+        {canBeBook && (
+          <Field label="Cash / bank book" hint="Bank ledgers appear in the bank book and can be reconciled with bank statements.">
+            <select className={inputCls} value={form.book} onChange={(e) => setForm({ ...form, book: e.target.value as typeof form.book })}>
+              <option value="">No (ordinary asset)</option>
+              <option value="cash">Cash book (cash in hand, petty cash)</option>
+              <option value="bank">Bank book (a bank account)</option>
+            </select>
+          </Field>
+        )}
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
@@ -318,7 +332,12 @@ function EditAccountModal({
   const toast = useToast();
   const [name, setName] = useState(account.name);
   const [isActive, setIsActive] = useState(account.isActive);
+  const [book, setBook] = useState<"" | "cash" | "bank">(account.cashBankType ?? "");
   const [loading, setLoading] = useState(false);
+  const canBeBook =
+    account.accountType === "asset" && !account.isGroup && !account.requiresFlat && !account.requiresVendor && !account.requiresFund;
+  // The system Cash in Hand / Bank Account ledgers always stay in their book.
+  const bookFixed = account.systemKey === "cash" || account.systemKey === "bank";
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -327,6 +346,7 @@ function EditAccountModal({
       const body: Record<string, unknown> = {};
       if (name.trim() !== account.name) body.name = name.trim();
       if (isActive !== account.isActive) body.isActive = isActive;
+      if (canBeBook && !bookFixed && book !== (account.cashBankType ?? "")) body.cashBankType = book || null;
       if (Object.keys(body).length === 0) return onClose();
       await api(`/api/admin/accounting/accounts/${account.id}`, { method: "PATCH", body });
       toast.success("Account updated");
@@ -353,8 +373,24 @@ function EditAccountModal({
           />
           Active {account.isSystemAccount && "(system accounts are always active)"}
         </label>
+        {canBeBook && (
+          <Field
+            label="Cash / bank book"
+            hint={
+              bookFixed
+                ? "This system ledger always stays in its book."
+                : "A bank ledger with imported bank statements cannot be changed."
+            }
+          >
+            <select className={inputCls} value={book} disabled={bookFixed} onChange={(e) => setBook(e.target.value as typeof book)}>
+              <option value="">No (ordinary asset)</option>
+              <option value="cash">Cash book</option>
+              <option value="bank">Bank book</option>
+            </select>
+          </Field>
+        )}
         <p className="text-[11px] text-zinc-400">
-          Code, type and tracking rules are fixed once created so existing entries stay consistent.
+          Code, type and flat / vendor / fund tracking are fixed once created so existing entries stay consistent.
         </p>
         <div className="flex justify-end gap-2 pt-2">
           <Button type="button" variant="ghost" onClick={onClose}>

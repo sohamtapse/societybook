@@ -42,6 +42,8 @@ async function seed() {
     { code: "complaints.assign", module: "complaints", description: "Assign complaints to staff" },
     { code: "complaints.resolve", module: "complaints", description: "Resolve complaints" },
     { code: "reports.export", module: "reports", description: "Export audit and statutory reports" },
+    { code: "bank.reconcile", module: "bank", description: "Import bank statements, match transactions and prepare bank reconciliations" },
+    { code: "bank.reconcile_approve", module: "bank", description: "Approve and reopen bank reconciliations" },
   ];
 
   for (const perm of corePermissions) {

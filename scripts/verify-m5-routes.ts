@@ -15,6 +15,7 @@ if (existsSync(".env.local")) {
 }
 
 import { eq, or, sql } from "drizzle-orm";
+import sharp from "sharp";
 import { db } from "../db";
 import {
   chartOfAccounts,
@@ -46,6 +47,7 @@ interface Res {
   status: number;
   body: Json;
   headers: Headers;
+  bytes?: Uint8Array;
 }
 
 let passed = 0;
@@ -75,10 +77,9 @@ class Client {
       body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
     });
     const ct = r.headers.get("content-type") ?? "";
-    let json: Json = {};
-    if (ct.includes("application/json")) json = await r.json().catch(() => ({}));
-    else json = { bytes: (await r.arrayBuffer()).byteLength };
-    return { status: r.status, body: json, headers: r.headers };
+    if (ct.includes("application/json")) return { status: r.status, body: await r.json().catch(() => ({})), headers: r.headers };
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    return { status: r.status, body: { bytes: bytes.byteLength }, headers: r.headers, bytes };
   }
   get = (p: string) => this.req("GET", p);
   post = (p: string, b?: unknown) => this.req("POST", p, b ?? {});
@@ -276,6 +277,33 @@ async function main() {
     r = await cB.get(`${E}/bills/${bill1}/attachments/${att1}`);
     check("other society cannot download -> 404", r.status === 404, r.status);
     check("file stored under the society's folder", (await listFiles(`societies/${socA.id}/bills/${bill1}/`)).length === 1);
+
+    // photos are compressed on upload (WebP, long edge 1600 px); PDFs stay as uploaded
+    const raw = Buffer.alloc(3000 * 2000 * 3);
+    for (let i = 0; i < raw.length; i++) raw[i] = (i * 2654435761) >>> 24;
+    const photo = new Uint8Array(await sharp(raw, { raw: { width: 3000, height: 2000, channels: 3 } }).jpeg({ quality: 92 }).toBuffer());
+    r = await cClerk.post(`${E}/bills/${bill1}/attachments`, form(photo, "IMG_2041.jpg", "image/jpeg"));
+    const pa = r.body.attachment ?? {};
+    check(
+      "photo upload compressed to WebP and smaller",
+      r.status === 201 && pa.mimeType === "image/webp" && pa.compressed === true && pa.sizeBytes < photo.byteLength && pa.fileName === "IMG_2041.webp",
+      [r.status, pa.mimeType, pa.sizeBytes, photo.byteLength]
+    );
+    r = await cView.get(`${E}/bills/${bill1}/attachments/${pa.id}`);
+    const dims = r.bytes ? await sharp(r.bytes).metadata() : null;
+    check(
+      "compressed photo downloads as WebP, 1600 px wide",
+      r.status === 200 && r.headers.get("content-type") === "image/webp" && dims?.width === 1600 && dims?.height === 1067,
+      [r.status, r.headers.get("content-type"), dims?.width, dims?.height]
+    );
+    r = await cClerk.post(`${E}/bills/${bill1}/attachments`, form(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(500).fill(3)]), "broken.jpg", "image/jpeg"));
+    check("corrupt photo -> 415", r.status === 415, r.status);
+    const bigPdf = new Uint8Array(5 * 1024 * 1024 + 100);
+    bigPdf.set(PDF);
+    r = await cClerk.post(`${E}/bills/${bill1}/attachments`, form(bigPdf, "big.pdf", "application/pdf"));
+    check("PDF over 5 MB -> 413", r.status === 413, r.status);
+    r = await cClerk.del(`${E}/bills/${bill1}/attachments/${pa.id}`);
+    check("remove the photo again (draft bill)", r.status === 200 || r.status === 204, r.status);
 
     // tenant isolation
     r = await cB.get(`${E}/bills/${bill1}`);

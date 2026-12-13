@@ -4,7 +4,10 @@ import { accountingErrorResponse, AccountingError } from "@/lib/accounting/error
 import { uuid } from "@/lib/accounting/route-schemas";
 import { addBillAttachment } from "@/lib/services/expenses/attachments";
 
-/** Uploads a supporting document (multipart field "file": PDF, PNG, JPG or WEBP, max 5 MB). */
+/**
+ * Uploads a supporting document (multipart field "file"): a PDF up to 5 MB, stored as uploaded, or a
+ * PNG / JPG / WEBP photo up to 15 MB, which is resized and stored as compressed WebP.
+ */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ billId: string }> }) {
   try {
     const staff = await requireSocietyStaff(undefined, "expenses.create");

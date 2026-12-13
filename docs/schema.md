@@ -114,16 +114,17 @@ erDiagram
 | --- | --- | --- |
 | `financial_years` | Fiscal years (default Apr 1 – Mar 31) | `society_id`, `label` (unique per society), `start_date < end_date`, `status` |
 | `accounting_periods` | Monthly periods with lock flag | `society_id`, `financial_year_id`, `period_number`, `is_locked` |
-| `chart_of_accounts` | Society-specific CoA with control flags | `society_id`, `code`, `account_type`, `requires_flat`, `requires_vendor`, `requires_fund` |
+| `chart_of_accounts` | Society-specific CoA with control flags | `society_id`, `code`, `account_type`, `requires_flat`, `requires_vendor`, `requires_fund`, `cash_bank_type` (cash / bank / null) |
 | `society_funds` | Sinking, Repairs, Reserve, and custom funds | `society_id`, `code`, `fund_type`, `control_account_id` |
 | `vendors` | Suppliers and service providers | `society_id`, `code`, `name`, `gstin`, `pan` |
 | `journal_entries` | Immutable posted journal headers | `society_id`, `financial_year_id`, `voucher_series`, `voucher_number`, `idempotency_key` (unique per society) |
 | `journal_lines` | Balanced debit/credit lines + dimensions | `debit >= 0`, `credit >= 0`, never both > 0, composite FKs for `flat_id`, `vendor_id`, `fund_id` |
 | `fund_transactions` | Fund contributions, utilizations, transfers | `society_id`, `fund_id`, `transaction_type`, `amount > 0`, `journal_entry_id` |
 | `bills` | Vendor expense bills | `society_id`, `vendor_id`, `expense_account_id`, `bill_number`, `total_amount > 0`, `status` |
-| `bank_statement_imports` | Imported CSV/Excel bank statements | `society_id`, `bank_account_id`, `statement_from_date`, `statement_to_date` |
-| `bank_statement_transactions` | Individual statement rows for matching | `society_id`, `import_id`, `match_status`, `matched_journal_entry_id` |
-| `bank_reconciliations` | Book vs statement reconciliation records | `society_id`, `bank_account_id`, `statement_closing_balance`, `book_closing_balance`, `status` |
+| `bank_statement_imports` | Imported CSV/Excel bank statements (kept as evidence; discarded, never deleted) | `society_id`, `account_id` (bank ledger), `file_sha256`, `statement_from_date`, `statement_to_date`, `opening_balance`, `closing_balance`, `status` (active / discarded), `imported_by_user_id` |
+| `bank_statement_transactions` | Immutable statement rows | `society_id`, `import_id`, `account_id`, `row_number`, one of `debit` / `credit` > 0, `match_status` (unmatched / suggested / ambiguous / matched / ignored), `ignore_reason`, `reconciliation_id` (lock) |
+| `bank_statement_matches` | Statement row ↔ journal line links (suggested or confirmed) | `statement_transaction_id` (null for start-point clearances), `journal_line_id`, `amount`, `status`, `method` (auto / manual / adjustment / opening), `confirmed_by_user_id`, `removed_at` |
+| `bank_reconciliations` | Approved reconciliation snapshots | `society_id`, `account_id`, `as_of_date`, `statement_closing_balance`, `book_closing_balance`, `reconciling_difference` (= 0), `report` (jsonb), `status` (approved / reopened), `approved_by_user_id`, `reopen_reason` |
 | `year_closings` | Year-end closing & carry-forward records | `society_id`, `financial_year_id` (unique), `closing_journal_entry_id`, `opening_balance_journal_entry_id` |
 
 ---
@@ -210,7 +211,10 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 - Nothing is posted before approval. Drafts and rejected bills can be edited or deleted; editing returns the bill to draft. A posted bill can only be cancelled (reversal entry, reason required) and only once no live payment allocation remains. Each approved bill gets a reference number `EXP/<FY>/n`. A vendor's invoice number is unique per vendor, case-insensitive, ignoring cancelled bills.
 - Charging a fund ledger checks that the fund holds enough money at approval.
 - Maker-checker (Settings → Expense Approval Policy, off by default): when on, the person who entered a bill cannot approve it.
-- Documents: PDF/PNG/JPEG/WebP up to 5 MB, at most 10 per bill, type checked from the file's bytes. Documents cannot be removed once the bill is posted.
+- Documents: at most 10 per bill, type checked from the file's bytes. Documents cannot be removed once the bill is posted.
+  - PDFs up to 5 MB, stored exactly as uploaded.
+  - Photos (PNG/JPEG/WebP) up to 15 MB are compressed on upload with `sharp` (Apache-2.0). Each photo is turned upright from the camera's rotation, resized to fit 1600 px on its long edge (never enlarged), and saved as WebP at quality 80. EXIF metadata, including GPS location, is dropped. The original is kept only when re-encoding would not make the file smaller; otherwise the full-resolution original is not stored.
+  - Images that cannot be decoded, or that claim more than 60 megapixels (decompression bombs), are refused with 415. The audit log records the original size and type next to the stored size.
 
 **Vendor payments** (`vendor-payments.ts`): `PV/<FY>/n`, Dr Sundry Creditors (vendor) — Cr Cash/Bank, document `VP/<FY>/n`. Settles bills oldest due date first, or a chosen split; any remainder stays as an advance, which can be applied later. Cheque and bank transfer need a cheque number / UTR. Requests are idempotent. Reversal posts a mirror entry, releases the allocations and re-opens the bills. Bill paid status is derived from live allocations, never stored separately.
 
@@ -225,3 +229,69 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 **Tests:** `tests/milestone5.test.ts` (service tests on the database) and `scripts/verify-m5-routes.ts` (live HTTP checks: RBAC, tenant isolation, workflow, documents, ledger invariants; cleans up after itself).
 
 **Deferred:** recurring expenses (listed under the brief's expense features, but not in the M5 milestone list) are not built. There are no templates that create monthly bills such as security or lift AMC automatically. Expense categories are the chart of accounts' expense ledgers.
+
+---
+
+## Milestone 6 — Reporting & bank reconciliation notes
+
+**Deploy order:** previous milestones → `npm run db:reporting` → deploy code. `db/sql/reporting_schema.sql` is idempotent. It adds `chart_of_accounts.cash_bank_type` (backfilled: Cash in Hand = cash, Bank Account and its sibling bank ledgers = bank), reshapes the three bank tables, adds `bank_statement_matches`, guard triggers and the permissions `bank.reconcile` and `bank.reconcile_approve` (also in `scripts/seed.ts`). `next.config.ts` keeps `pdfmake` / `pdfkit` out of the server bundle (`serverExternalPackages`), because pdfkit reads its font metrics from disk.
+
+**Reports** (`lib/services/reports/statements.ts`). All are computed from posted journal lines (status posted or reversed; a reversal is its own entry), never from operational tables:
+- Cash book / bank book: every ledger marked cash or bank. Shows the opening balance, receipts (Dr), payments (Cr), the other side of each voucher, the cheque / UTR reference and a running balance.
+- General ledger: opening balance, lines with a running Dr/Cr balance, totals and closing balance. Capped at 20,000 lines, with a `truncated` flag.
+- Trial balance: the M3 service, optionally with a period.
+- Balance sheet: grouped by the chart hierarchy, optionally against a comparative date. The income & expenditure surplus is shown as brought forward plus current year, and the result reports whether it balances.
+- Income & expenditure: for a period, optionally with a comparative period.
+- Receivables: flat-wise dues less advances, with the owner. Payments still **pending verification** are shown in their own column and are **not** deducted. The result reports whether it agrees with the control ledgers.
+- Payables: vendor-wise ledger balance with unpaid-bill ageing as on any past date. The result reports whether it agrees with the control ledgers.
+
+**Exports** (`lib/services/reports/export.ts`, `documents.ts`): `GET /api/admin/reports/{cash-book|bank-book|general-ledger|trial-balance|balance-sheet|income-expenditure|receivables|payables|bank-reconciliation}?format=json|csv|xlsx|pdf`.
+- Every file states the society name, code, registration number and address, the report title, period, filters, generation time (IST) and who generated it.
+- CSV is UTF-8 with a BOM. Text cells that a spreadsheet would evaluate (`= + - @`) are prefixed with `'`.
+- XLSX keeps money as numeric cells formatted `#,##0.00`.
+- PDF is made with pdfmake (MIT) using the built-in Helvetica fonts, with network and file access blocked. It has page numbers and repeated table headers, and uses landscape for wide tables. Helvetica cannot print ₹, so amounts are labelled "Rs.".
+- Permissions: `accounting.view`. The balance sheet and income & expenditure need `accounting.view_balance_sheet`. Every file format also needs `reports.export`, and each export is audit-logged.
+
+**Bank reconciliation** (`lib/services/bank/*`, routes under `/api/admin/bank-reconciliation`):
+1. *Import* a CSV / XLSX / XLS statement (≤ 5 MB, ≤ 5,000 rows); `preview=1` only parses and checks it.
+   - The parser finds the header row (Date / Narration / Ref / Withdrawal / Deposit / Balance, or Amount + Dr/Cr). It reads dd/mm/yyyy, dd-MMM-yy, ISO dates and Excel serial dates, and amounts with Indian grouping, Rs/INR, brackets or a Cr/Dr suffix. It skips opening, total and footer lines and reverses newest-first files.
+   - The running balance is checked row by row.
+   - Refused: the same file twice (SHA-256), and a period that overlaps an active import of the ledger. A gap from the previous import's closing balance gives a warning.
+   - The original file is kept in object storage. Rows are immutable. **No accounting entry is created by an import.**
+2. *Suggest* matches. Book lines on the same ledger, same direction (bank credit = book debit) and same amount, dated 60 days before to 10 days after the bank date, are scored by cheque/UTR match (leading zeros ignored) and date gap.
+   - One best candidate makes the row *suggested*; ties make it *ambiguous*.
+   - Suggestions clear nothing.
+3. *Review* (`bank.reconcile`):
+   - Confirm a suggestion, or bulk-accept rows that have exactly one suggestion.
+   - Match a row to one or more book lines whose total equals the row amount.
+   - Dismiss suggestions, unmatch a row, or exclude a row with a reason (for example a cheque return pair).
+   - Book a bank-only item (charges, interest) through the posting engine, which also needs `accounting.create_entry`. Withdrawal: Dr chosen ledger / Cr bank. Deposit: Dr bank / Cr chosen ledger. Voucher series `BNK`, source `bank_adjustment`, idempotent per statement row.
+4. *Starting point*: book entries dated before the first imported statement that are already in its opening balance are cleared explicitly. Entries listed as "keep open" (for example unpresented cheques) stay open, and so do entries that already have a suggestion. This is only possible before the ledger's first approval.
+5. *Reconciliation statement* as of a date: book balance − deposits not yet credited + payments not yet debited + bank credits not in books − bank debits not in books ± excluded rows = adjusted balance, compared with the statement balance (from the import covering the date, or entered).
+   - An entry and its reversal that are both uncleared cancel out and are not listed.
+   - "Cleared as of D" means matched to a statement row dated on or before D, so items that straddle a month-end show correctly.
+6. *Approve* (`bank.reconcile_approve`) needs all of the following: a nil difference, no pending suggested or ambiguous rows up to the date, a date that is not in the future and is later than the last approval, and a known statement balance.
+   - It stores a snapshot and locks the matched and excluded rows up to that date. Triggers refuse any change to locked rows or matches, and any change to start-point clearances after approval.
+   - An import with reconciled rows cannot be discarded.
+   - Only the latest approval can be *reopened*, with a reason. History records who prepared, approved and reopened.
+
+**Data-integrity triggers** (`reporting_schema.sql`):
+- Statement rows: immutable, cannot be deleted, frozen while reconciled.
+- Matches: a confirmed match is never deleted; direction, amount, ledger and posted status are checked on insert. A deferred trigger checks that confirmed matches sum to the row amount, and a book line can be live-matched only once.
+- Reconciliations: no delete; approved → reopened is the only change allowed.
+- Imports: no delete; a discarded import cannot change.
+
+**Compatibility:**
+- M3: accounts gain `cashBankType` in the create/update APIs. The system cash and bank ledgers keep their type, and a bank ledger with imports cannot change type.
+- `AccountingError` accepts optional `details`.
+- `SOURCE_TYPES` gains `bank_adjustment`.
+- The `xlsx` dependency moved from npm 0.18.5 (unfixed advisories GHSA-4r6h-8v6p-xvw6 and GHSA-5pgg-2g8v-p4x9) to the official SheetJS 0.20.3 tarball. The M2 flats import and template were re-verified.
+- `npm audit --omit=dev` still reports `cross-spawn` (critical, transitive via `files-sdk` → `@modelcontextprotocol/sdk`). It was there before M6 and is left unchanged.
+
+**Tests:** `tests/milestone6.test.ts` covers parser units, export renderers and an end-to-end reconciliation across two months. It also ties the trial balance, balance sheet, income & expenditure, general ledger, bank book and receivables / payables to each other, and checks the trigger guards and tenant isolation. `scripts/verify-m6-routes.ts` makes live HTTP checks of auth, RBAC, tenant isolation, every report in every format and the bank workflow, then cleans up after itself.
+
+**Deferred:**
+- PDF bank statements are not parsed (CSV/Excel only, as the brief specifies).
+- Auto-matching suggests one-to-one matches only. Split deposits (one bank row ↔ several book entries) are matched manually.
+- A reconciliation is prepared and approved in one step by a user with `bank.reconcile_approve`; there is no separate maker-checker.
+- The reports and bank reconciliation **UI** is not built yet (`/admin/reports` is still a placeholder).

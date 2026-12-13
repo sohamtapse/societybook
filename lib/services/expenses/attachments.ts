@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
+import sharp from "sharp";
 import { db } from "@/db";
 import { attachments, bills } from "@/db/schema";
 import { AccountingError } from "@/lib/accounting/errors";
@@ -11,10 +12,20 @@ import { deleteObjectQuietly, putObject } from "@/lib/services/collections/uploa
  * Supporting documents for bills (vendor invoice scans / photos / PDFs).
  * The type is decided from the file's magic bytes, never from the browser-supplied type.
  * Documents of a posted bill are part of the audit trail: they can be added but not removed.
+ * Photos are compressed on upload (see compressBillImage); PDFs are stored exactly as uploaded.
  */
 
+/** PDFs are stored as uploaded, so they keep the tighter limit. */
 export const MAX_BILL_FILE_BYTES = 5 * 1024 * 1024;
+/** Photos are compressed before storing, so larger phone photos are accepted. */
+export const MAX_BILL_IMAGE_BYTES = 15 * 1024 * 1024;
 export const MAX_FILES_PER_BILL = 10;
+
+/** Long edge after resizing: invoice text stays clearly readable at this size. */
+export const BILL_IMAGE_MAX_EDGE = 1600;
+const BILL_IMAGE_QUALITY = 80;
+/** Refuse images that would decode to more than this many pixels (decompression bombs). */
+const MAX_INPUT_PIXELS = 60_000_000;
 
 type Kind = "pdf" | "png" | "jpeg" | "webp";
 const MIME: Record<Kind, string> = {
@@ -33,6 +44,28 @@ export function sniffDocument(b: Uint8Array): Kind | null {
     return "webp";
   }
   return null;
+}
+
+/**
+ * Re-encodes a bill photo as WebP: applies the camera's rotation, fits it within
+ * BILL_IMAGE_MAX_EDGE (never enlarging), and drops metadata such as GPS location.
+ * The original is kept when re-encoding would not make it smaller.
+ */
+export async function compressBillImage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; kind: Kind; compressed: boolean }> {
+  const original = sniffDocument(bytes);
+  if (!original || original === "pdf") throw new Error("compressBillImage expects an image");
+  let out: Buffer;
+  try {
+    out = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", animated: false })
+      .rotate()
+      .resize({ width: BILL_IMAGE_MAX_EDGE, height: BILL_IMAGE_MAX_EDGE, fit: "inside", withoutEnlargement: true })
+      .webp({ quality: BILL_IMAGE_QUALITY, effort: 4 })
+      .toBuffer();
+  } catch {
+    throw new AccountingError("The image could not be read. Upload a clear photo or a PDF.", "INVALID_FILE", 415);
+  }
+  if (out.byteLength >= bytes.byteLength) return { bytes, kind: original, compressed: false };
+  return { bytes: new Uint8Array(out), kind: "webp", compressed: true };
 }
 
 /** Keeps a safe, readable display name: letters, digits, space, dot, dash, underscore. */
@@ -62,10 +95,17 @@ export async function addBillAttachment(input: { societyId: string; userId: stri
     throw new AccountingError(`A bill can have at most ${MAX_FILES_PER_BILL} documents`, "TOO_MANY_FILES", 409);
   }
   if (input.file.size === 0) throw new AccountingError("The file is empty", "INVALID_FILE", 400);
-  if (input.file.size > MAX_BILL_FILE_BYTES) throw new AccountingError("Documents must be under 5 MB", "FILE_TOO_LARGE", 413);
-  const bytes = new Uint8Array(await input.file.arrayBuffer());
-  const kind = sniffDocument(bytes);
-  if (!kind) throw new AccountingError("Upload a PDF, PNG, JPG or WEBP file", "INVALID_FILE", 415);
+  if (input.file.size > MAX_BILL_IMAGE_BYTES) {
+    throw new AccountingError("Photos must be under 15 MB and PDFs under 5 MB", "FILE_TOO_LARGE", 413);
+  }
+  const uploaded = new Uint8Array(await input.file.arrayBuffer());
+  const uploadedKind = sniffDocument(uploaded);
+  if (!uploadedKind) throw new AccountingError("Upload a PDF, PNG, JPG or WEBP file", "INVALID_FILE", 415);
+  if (uploadedKind === "pdf" && uploaded.byteLength > MAX_BILL_FILE_BYTES) {
+    throw new AccountingError("PDFs must be under 5 MB", "FILE_TOO_LARGE", 413);
+  }
+  const { bytes, kind, compressed } =
+    uploadedKind === "pdf" ? { bytes: uploaded, kind: uploadedKind, compressed: false } : await compressBillImage(uploaded);
 
   const id = randomUUID();
   const key = `societies/${input.societyId}/bills/${bill.id}/${id}.${EXT[kind]}`;
@@ -97,9 +137,22 @@ export async function addBillAttachment(input: { societyId: string; userId: stri
     action: "expenses.bill.attach",
     entityType: "bills",
     entityId: bill.id,
-    metadata: { attachmentId: row.id, fileName: row.fileName, sizeBytes: row.sizeBytes },
+    metadata: {
+      attachmentId: row.id,
+      fileName: row.fileName,
+      sizeBytes: row.sizeBytes,
+      ...(compressed ? { originalSizeBytes: uploaded.byteLength, originalType: MIME[uploadedKind] } : {}),
+    },
   });
-  return { id: row.id, fileName: row.fileName, mimeType: row.mimeType, sizeBytes: row.sizeBytes, createdAt: row.createdAt };
+  return {
+    id: row.id,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    sizeBytes: row.sizeBytes,
+    originalSizeBytes: uploaded.byteLength,
+    compressed,
+    createdAt: row.createdAt,
+  };
 }
 
 async function getAttachment(societyId: string, billId: string, attachmentId: string) {
