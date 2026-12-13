@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { BookOpen, Landmark, Scale, Wallet, FileBarChart, Users, Store, Coins, X } from "lucide-react";
+import { BookOpen, Landmark, Scale, Wallet, FileBarChart, Users, Store, Coins, PiggyBank, X } from "lucide-react";
 import { Button, Card, EmptyState, ErrorBanner, Field, inputCls } from "@/components/admin/accounting/ui";
 import { call, errMsg } from "@/components/collections/shared";
 import { useToast, toastError } from "@/components/ui/toast";
@@ -15,7 +15,8 @@ type ReportKey =
   | "balance-sheet"
   | "income-expenditure"
   | "receivables"
-  | "payables";
+  | "payables"
+  | "fund-schedule";
 
 type Param = "range" | "asOf" | "ledger" | "ledgers" | "tbPeriod" | "compareAsOf" | "compareRange";
 
@@ -35,6 +36,7 @@ const CATALOG: Array<{
   { key: "income-expenditure", label: "Income & expenditure", hint: "Surplus or deficit for a period, with an optional comparison period", icon: Coins, needs: "bs", params: ["range", "compareRange"] },
   { key: "receivables", label: "Member dues (receivables)", hint: "Outstanding dues per flat, with payments awaiting verification", icon: Users, needs: "view", params: ["asOf"] },
   { key: "payables", label: "Vendor payables", hint: "Unpaid vendor bills with ageing", icon: Store, needs: "view", params: ["asOf"] },
+  { key: "fund-schedule", label: "Fund-wise statement", hint: "Each fund's opening, additions, utilisation, closing and investments", icon: PiggyBank, needs: "view", params: ["range"] },
 ];
 
 interface Form {

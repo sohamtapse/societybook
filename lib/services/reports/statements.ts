@@ -2,7 +2,18 @@ import { sql } from "drizzle-orm";
 import { AccountingError } from "@/lib/accounting/errors";
 import { fmt, money, sumMoney, ZERO } from "@/lib/accounting/money";
 import type Decimal from "decimal.js";
-import { COUNTED, assertDate, assertRange, entryReference, financialYearOf, m, q, type Row } from "./common";
+import {
+  ALWAYS,
+  COUNTED,
+  assertDate,
+  assertRange,
+  entryReference,
+  excludeClosingFrom,
+  financialYearOf,
+  m,
+  q,
+  type Row,
+} from "./common";
 
 /**
  * Financial statements and books, all derived from posted journal lines (the single source of
@@ -232,13 +243,17 @@ async function chart(societyId: string): Promise<AccountNode[]> {
   }));
 }
 
-/** Net debit per account between two dates (inclusive); `from` null = since the beginning. */
-async function netDebits(societyId: string, from: string | null, to: string) {
+/**
+ * Net debit per account between two dates (inclusive); `from` null = since the beginning.
+ * Year-end closing entries dated on or after `closingCutoff` are left out (see reports/common).
+ */
+async function netDebits(societyId: string, from: string | null, to: string, closingCutoff: string) {
   const rows = await q(sql`
     SELECT l.account_id, COALESCE(SUM(l.debit - l.credit), 0) AS net
     FROM journal_lines l JOIN journal_entries e ON e.society_id = l.society_id AND e.id = l.journal_entry_id
     WHERE l.society_id = ${societyId} AND e.status IN ${COUNTED} AND l.entry_date <= ${to}
       ${from ? sql`AND l.entry_date >= ${from}` : sql``}
+      AND ${excludeClosingFrom(sql`e`, closingCutoff)}
     GROUP BY l.account_id`);
   return new Map(rows.map((r) => [String(r.account_id), m(r.net)]));
 }
@@ -316,7 +331,7 @@ export async function balanceSheet(params: { societyId: string; asOf: string; co
   assertDate(params.compareAsOf, "compareAsOf");
   const dates = [params.asOf, ...(params.compareAsOf ? [params.compareAsOf] : [])];
   const nodes = await chart(params.societyId);
-  const cols = await Promise.all(dates.map((d) => netDebits(params.societyId, null, d)));
+  const cols = await Promise.all(dates.map((d) => netDebits(params.societyId, null, d, d)));
   const fys = await Promise.all(dates.map((d) => financialYearOf(params.societyId, d)));
   // Split the unclosed surplus at each date into "brought forward" and "current year".
   const priorCols = await Promise.all(
@@ -325,7 +340,9 @@ export async function balanceSheet(params: { societyId: string; asOf: string; co
       if (!fy) return Promise.resolve(new Map<string, Decimal>());
       const dayBefore = new Date(`${fy.startDate}T00:00:00Z`);
       dayBefore.setUTCDate(dayBefore.getUTCDate() - 1);
-      return netDebits(params.societyId, null, dayBefore.toISOString().slice(0, 10));
+      // Same closing cutoff as the column itself, so a closed earlier year shows as reserves, not as
+      // surplus brought forward, exactly as in the column's own balances.
+      return netDebits(params.societyId, null, dayBefore.toISOString().slice(0, 10), d);
     })
   );
   const totalSurplus = cols.map((c) => surplusOf(nodes, c));
@@ -378,7 +395,7 @@ export async function incomeAndExpenditure(params: {
     ...(params.compareFrom && params.compareTo ? [{ from: params.compareFrom, to: params.compareTo }] : []),
   ];
   const nodes = await chart(params.societyId);
-  const cols = await Promise.all(periods.map((p) => netDebits(params.societyId, p.from, p.to)));
+  const cols = await Promise.all(periods.map((p) => netDebits(params.societyId, p.from, p.to, ALWAYS)));
   const income = grouped(nodes, "income", cols);
   const expenditure = grouped(nodes, "expense", cols);
   const surplus = periods.map((_, i) => income.totals[i].minus(expenditure.totals[i]));

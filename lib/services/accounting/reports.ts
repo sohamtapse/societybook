@@ -4,6 +4,7 @@ import { AccountingError } from "@/lib/accounting/errors";
 import { fmt, money, sumMoney } from "@/lib/accounting/money";
 import { isValidIsoDate } from "@/lib/accounting/dates";
 import { NORMAL_BALANCE, type AccountType } from "@/lib/accounting/coa-template";
+import { excludeClosingFrom } from "@/lib/services/reports/common";
 
 /**
  * Every figure here is derived from journal_lines (the single source of truth).
@@ -53,6 +54,8 @@ export async function trialBalance(params: { societyId: string; asOf: string; fr
     WHERE a.society_id = ${params.societyId}
       AND e.status IN ${COUNTED}
       AND l.entry_date <= ${params.asOf}
+      -- the year-end closing entry counts only after the day it is dated (see reports/common)
+      AND ${excludeClosingFrom(sql`e`, params.asOf)}
     GROUP BY a.id, a.code, a.name, a.account_type
     ORDER BY a.code`);
 

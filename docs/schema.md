@@ -125,7 +125,7 @@ erDiagram
 | `bank_statement_transactions` | Immutable statement rows | `society_id`, `import_id`, `account_id`, `row_number`, one of `debit` / `credit` > 0, `match_status` (unmatched / suggested / ambiguous / matched / ignored), `ignore_reason`, `reconciliation_id` (lock) |
 | `bank_statement_matches` | Statement row ↔ journal line links (suggested or confirmed) | `statement_transaction_id` (null for start-point clearances), `journal_line_id`, `amount`, `status`, `method` (auto / manual / adjustment / opening), `confirmed_by_user_id`, `removed_at` |
 | `bank_reconciliations` | Approved reconciliation snapshots | `society_id`, `account_id`, `as_of_date`, `statement_closing_balance`, `book_closing_balance`, `reconciling_difference` (= 0), `report` (jsonb), `status` (approved / reopened), `approved_by_user_id`, `reopen_reason` |
-| `year_closings` | Year-end closing & carry-forward records | `society_id`, `financial_year_id` (unique), `closing_journal_entry_id`, `opening_balance_journal_entry_id` |
+| `year_closings` | Year-end closing & carry-forward records (one `completed` per year; reopened closings are kept as history) | `society_id`, `financial_year_id`, `status` completed/reopened, `closing_journal_entry_id`, `next_financial_year_id`, `checks_json`, `acknowledgements_json`, `summary_json`, `carry_forward_json`, reopen fields |
 
 ---
 
@@ -152,11 +152,12 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 | --- | --- | --- |
 | `complaints` | Operations | Society/flat complaints, priority, status, assignment |
 | `complaint_comments` | Operations | Internal and public comments on complaints |
-| `attachments` | Operations | Object Storage (`assets` bucket) references for bills, proofs, complaints, notices |
+| `attachments` | Operations | Object Storage references for bills, audit documents (`category`), proofs, complaints, notices |
 | `notices` | Operations | Society-wide notices and announcements |
 | `audit_logs` | Audit | Society-scoped sensitive action audit trail |
-| `audit_sessions` | Audit | Statutory/internal auditor review sessions |
-| `audit_observations` | Audit | Auditor findings and rectification tracking |
+| `audit_sessions` | Audit | One audit of one financial year: type, auditor (name, firm, optional registered user), status in_progress → submitted → closed |
+| `audit_observations` | Audit | Numbered auditor findings: severity, optional voucher (same society), rectification response, auditor verification |
+| `audit_observation_events` | Audit | Append-only history of every observation change |
 | `report_snapshots` | Audit | Optional saved financial report snapshots |
 
 
@@ -294,4 +295,65 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 - PDF bank statements are not parsed (CSV/Excel only, as the brief specifies).
 - Auto-matching suggests one-to-one matches only. Split deposits (one bank row ↔ several book entries) are matched manually.
 - A reconciliation is prepared and approved in one step by a user with `bank.reconcile_approve`; there is no separate maker-checker.
-- The reports and bank reconciliation **UI** is not built yet (`/admin/reports` is still a placeholder).
+- (The reports and bank reconciliation UI was built after this note, at `/admin/reports`.)
+
+---
+
+## Milestone 7 — Year closing and audit notes
+
+**Deploy order:** previous milestones → `npm run db:audit` → deploy code. `db/sql/audit_schema.sql` is idempotent. It adds the year-closing and audit columns, `audit_observation_events`, `attachments.category`, the guard triggers below, the permissions `accounting.close_year`, `audit.view`, `audit.manage`, `audit.observe` and `audit.rectify` (also in `scripts/seed.ts`), and a **Read-only Auditor** role in every existing society. That role is given its permissions only if it has none yet, so an admin's later changes are kept. New societies get the role from `lib/services/roles/standard.ts`.
+
+**How carry-forward works.** The ledger is cumulative: every report adds journal lines from the first entry. So the balance-sheet balances at the end of a year *are* the next year's opening balances, and no opening entry is posted for the new year (it would count them twice). Closing a year (`lib/services/closing/year-closing.ts`, `accounting.close_year`):
+1. Takes the society's year lock, then row-locks the year and its periods. Postings into that year (the posting trigger reads those rows `FOR SHARE`) wait and are then refused, so nothing slips in mid-closing.
+2. Runs the year-end checks, all as on the last day of the year.
+   - **Blocking:** earlier years closed, trial balance agrees, every voucher balances, flat / vendor / fund sub-ledgers agree with their control ledgers (receivables and payables schedules included), income and expense ledgers with a balance are active ledgers, General Reserve exists, the fund register agrees with the books, and the next year has no hand-entered opening entry while this year has balances.
+   - **Warnings, to acknowledge with a reason (≥ 3 characters):** a bank ledger without an approved reconciliation dated exactly on the year end; member payments of the year still pending verification; bills of the year not approved; a balance left in Opening Balance Adjustment; a fund that is overdrawn or over-invested.
+   - **For the record:** the result of the year, periods to be locked, open audit observations.
+3. Posts the closing voucher (series `YC`, source `year_closing`, dated on the last day). Every income and expense balance, kept per flat / vendor / fund, is brought to nil against General Reserve / Accumulated Surplus. A closing with more than 400 lines is split into parts. The closing surplus must equal the income & expenditure surplus to the paisa, or nothing is committed.
+4. Locks every period, creates the next year if needed (it becomes current if the closed one was), stores a snapshot of all balances carried forward, and marks the year `closed`.
+
+**Reports and closing entries.** A closing entry takes effect *after* the day it is dated. The trial balance and balance sheet as on the year-end date still show the year's income and expenditure; on any later date they show them inside General Reserve. Income & expenditure and expense-by-category never count closing entries or their reversals (`excludeClosingFrom` in `lib/services/reports/common.ts`).
+
+**Next year's opening balances** (`GET /api/admin/year-closing/{fy}/opening-balances`) are read from the ledger and compared, ledger by ledger and flat / vendor / fund by flat / vendor / fund, with the snapshot taken at closing (`matchesCarryForward`). `postOpeningBalances` refuses a year whose previous year was closed with balances (`OPENING_CARRIED_FORWARD`).
+
+**Reopening** (latest closed year only, reason required): the closing voucher is reversed (dated the same day), the period locks go back exactly to how they were before closing, the year is `open` again and the closing record stays as history, marked `reopened`. Nothing is ever deleted or reset. A year can be closed again after a reopen.
+
+**Database guards:**
+- A year becomes `closed` or leaves `closed` only inside the closing service (`app.fy_close` / `app.fy_reopen`). A closed year cannot be deleted or have its dates changed.
+- Periods of a closed year cannot be unlocked, and period dates never change.
+- Year-closing records cannot be deleted; the only change allowed is completed → reopened.
+- Observation history cannot be changed or deleted.
+- An observation can reference only a voucher of its own society (composite foreign key).
+
+**Period locking:** `POST /api/admin/accounting/periods/lock-through` locks every open period up to a period number (month-end close). The existing lock route accepts an optional unlock `reason`, which is audit-logged.
+
+**Audit module** (`lib/services/audit/*`, routes under `/api/admin/audit`):
+- *Sessions* (`audit.manage`): one audit of one financial year (statutory / internal / concurrent / special), with the auditor's name and firm. The audit can optionally name a registered auditor, who must be active staff of the **same** society holding `audit.observe`. When one is named, only that user can raise, edit or verify observations or submit the audit, and an admin cannot act for them. Status runs in_progress → submitted (auditor) → closed (`audit.manage`); reopening needs a reason.
+- *Observations*: numbered 1, 2, 3… per audit, with severity, category, reference, optional voucher and due date. Flow: open → (society responds, `audit.rectify`) in_review → (auditor) rectified, or returned to open with remarks. Every step is written to `audit_observation_events`.
+- *Documents*: the final report, management letter, working papers and other files go on the audit (`audit.manage` or the auditor); rectification evidence goes on an observation (`audit.rectify`). Accepted: PDF, photos (compressed like bill photos), .xlsx, .docx and CSV, each checked from the file's content. Macro-enabled files and legacy .xls / .doc are refused. Limit 10 MB (photos 15 MB), 50 per item. Office files and CSV are served as downloads. Everything is frozen once the audit is closed.
+- *Read-only auditor access*: the Read-only Auditor role has `accounting.view`, `accounting.view_balance_sheet`, `reports.export`, `expenses.view`, `funds.view`, `maintenance.view_all`, `flats.view`, `audit.view` and `audit.observe`, and no permission that creates or changes a transaction. `audit.view` also opens the bank reconciliation views and statement (read-only GET routes).
+
+**New reports** (`/api/admin/reports/…`, all formats):
+- `fund-schedule`: fund-wise statement with opening, additions, utilised, closing, invested and uninvested.
+- `year-closing`: result of the year, every check with its acknowledgement, the closing vouchers, the balances carried forward and the closing history. For an open year it is a pre-closing check report.
+- `audit-observations`: observations with their rectification status.
+
+The auditor's other schedules (trial balance, ledger, receivables / payables, bank reconciliation) are the existing reports.
+
+**Tenant isolation:**
+- Every query is scoped by the session's society.
+- Every referenced id (year, period, audit, observation, voucher, document, auditor user) is looked up inside that society first, so a foreign id gives 404.
+- Composite `(society_id, id)` foreign keys make cross-society rows impossible at the database level.
+- `tests/milestone7.test.ts` (19 tests) and `scripts/verify-m7-routes.ts` (126 live HTTP checks) cover this with two societies. Even society B's admin, who holds every permission, gets 404 for every record of society A. Residents get 403 and anonymous callers 401 on every M7 route.
+
+**UI:** `/admin/year-end` (sidebar "Year Closing & Audit"), three tabs shown by permission:
+- *Year closing*: the years with their status; for an open year the checks, a reason box for each warning, notes and "Close FY" (with confirmation). The closing history shows the result, vouchers, acknowledgements, the checks at closing and the balances carried forward. From there you can verify the next year's opening balances against the carry-forward, reopen (with a reason) and export the year-closing report.
+- *Audits & observations*: the audit list (with observation counts and the observations export), new / edit audit (registered auditor picked from the society's `audit.observe` users), and the audit page. The audit page has submit / close / reopen, audit documents (upload by category, download, remove), observations (raise, edit, respond, accept or return, history) and rectification evidence on each observation. Each button appears only for the role that may use it.
+- *Auditor schedules*: for a chosen year, view or export the trial balance, balance sheet, income & expenditure, member dues, creditors, fund-wise statement, general ledger, year-closing report and audit observations, plus the year's approved bank reconciliations.
+- Accounting & Ledgers → Overview: "Lock up to…" locks every open period up to a month. Unlocking a period now asks for a reason.
+
+**Deferred:**
+- Year closing has no maker-checker step: one user with `accounting.close_year` runs the checks and closes.
+- A prior-year bill or payment cannot be cancelled once its year is closed (its reversal would be dated in the closed year). Post a correcting entry in the open year instead.
+- `audit_logs` are purged by `purgeExpiredAuditLogs` (default 2 days). The permanent trail for closing and audit is in `year_closings`, `audit_observation_events` and the journal itself; the general audit-log retention should be reviewed before production.
+

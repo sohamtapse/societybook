@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Wallet,
   FileBarChart,
+  ClipboardCheck,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
@@ -157,6 +158,19 @@ export function AdminShell({ children }: AdminShellProps) {
       href: "/admin/reports",
       icon: FileBarChart,
       requiredAny: ["accounting.view", "accounting.view_balance_sheet", "bank.reconcile", "bank.reconcile_approve"],
+    },
+    {
+      label: "Year Closing & Audit",
+      href: "/admin/year-end",
+      icon: ClipboardCheck,
+      requiredAny: [
+        "accounting.view",
+        "accounting.close_year",
+        "audit.view",
+        "audit.manage",
+        "audit.observe",
+        "audit.rectify",
+      ],
     },
   ].filter((item) => hasAny(item.requiredAny));
 

@@ -987,11 +987,25 @@ export const yearClosings = pgTable(
     financialYearId: uuid("financial_year_id").notNull(),
     closingJournalEntryId: uuid("closing_journal_entry_id"),
     openingBalanceJournalEntryId: uuid("opening_balance_journal_entry_id"),
-    status: varchar("status", { length: 32 }).notNull().default("completed"), // in_progress | completed
+    status: varchar("status", { length: 32 }).notNull().default("completed"), // completed | reopened
     closedByUserId: uuid("closed_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
     closedAt: timestamp("closed_at", { withTimezone: true }).defaultNow().notNull(),
+    /** The year the balances were carried forward into. */
+    nextFinancialYearId: uuid("next_financial_year_id"),
+    /** Year-end checks as run at closing, and the reasons given for acknowledged warnings. */
+    checksJson: jsonb("checks_json"),
+    acknowledgementsJson: jsonb("acknowledgements_json"),
+    /** Pre-closing trial balance totals, surplus, closing voucher. */
+    summaryJson: jsonb("summary_json"),
+    /** Balance-sheet balances (per ledger and per flat / vendor / fund) carried into the next year. */
+    carryForwardJson: jsonb("carry_forward_json"),
+    notes: text("notes"),
+    reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+    reopenedByUserId: uuid("reopened_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    reopenReason: text("reopen_reason"),
+    reopenJournalEntryId: uuid("reopen_journal_entry_id"),
   },
   (table) => [
     foreignKey({
@@ -1009,10 +1023,21 @@ export const yearClosings = pgTable(
       foreignColumns: [journalEntries.societyId, journalEntries.id],
       name: "year_closings_opening_je_fk",
     }).onDelete("restrict"),
-    uniqueIndex("year_closings_society_fy_uq").on(
-      table.societyId,
-      table.financialYearId
-    ),
+    foreignKey({
+      columns: [table.societyId, table.nextFinancialYearId],
+      foreignColumns: [financialYears.societyId, financialYears.id],
+      name: "year_closings_next_fy_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.reopenJournalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "year_closings_reopen_je_fk",
+    }).onDelete("restrict"),
+    // At most one completed (not reopened) closing per year: see db/sql/audit_schema.sql.
+    uniqueIndex("year_closings_one_completed_uq")
+      .on(table.societyId, table.financialYearId)
+      .where(sql`${table.status} = 'completed'`),
+    index("year_closings_society_fy_idx").on(table.societyId, table.financialYearId),
   ]
 );
 

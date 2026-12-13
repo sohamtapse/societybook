@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
+import { AUDITOR_ROLE_NAME, STANDARD_ROLES, grantAuditorPermissions } from "@/lib/services/roles/standard";
 import {
   societies,
   plans,
@@ -179,14 +180,7 @@ export async function POST(request: NextRequest) {
       });
 
       // Seed standard Maharashtra society roles
-      const standardRoles = [
-        { name: "Society Admin", description: "Full society administrative privileges", isSystemAdmin: true },
-        { name: "Chairman", description: "Managing committee chairman with approval authorities", isSystemAdmin: false },
-        { name: "Secretary", description: "Society secretary managing operations and communications", isSystemAdmin: false },
-        { name: "Treasurer", description: "Managing financial records and accounting approvals", isSystemAdmin: false },
-        { name: "Accountant", description: "Day-to-day bookkeeper and invoice clerk", isSystemAdmin: false },
-        { name: "Committee Member", description: "Managing committee member with review rights", isSystemAdmin: false },
-      ];
+      const standardRoles = STANDARD_ROLES;
 
       const insertedRoles = await tx
         .insert(societyRoles)
@@ -194,6 +188,8 @@ export async function POST(request: NextRequest) {
         .returning();
 
       const adminRole = insertedRoles.find((r) => r.name === "Society Admin") || insertedRoles[0];
+      const auditorRole = insertedRoles.find((r) => r.name === AUDITOR_ROLE_NAME);
+      if (auditorRole) await grantAuditorPermissions(tx, newSociety.id, auditorRole.id);
 
       // Optionally provision Initial Society Admin
       let adminUserRecord: typeof users.$inferSelect | null = null;

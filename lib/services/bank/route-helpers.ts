@@ -3,7 +3,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { AuthorizationError, requireSocietyStaff } from "@/lib/auth/context";
 
-export const BANK_VIEW = ["bank.reconcile", "bank.reconcile_approve"] as const;
+/** Read-only bank reconciliation views: reconcilers, approvers and auditors (audit.view). */
+export const BANK_VIEW = ["bank.reconcile", "bank.reconcile_approve", "audit.view"] as const;
 
 type Staff = Awaited<ReturnType<typeof requireSocietyStaff>>;
 

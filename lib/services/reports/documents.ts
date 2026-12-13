@@ -3,6 +3,10 @@ import { isoDate, uuid } from "@/lib/accounting/route-schemas";
 import { trialBalance } from "@/lib/services/accounting/reports";
 import { computeReconciliation, type ReconciliationStatement } from "@/lib/services/bank/reconcile";
 import { formatDate, type ReportDocument, type ReportRow, type ReportSection } from "./export";
+import { observationsReport } from "@/lib/services/audit/audits";
+import { fundSchedule } from "@/lib/services/closing/fund-schedule";
+import { CLOSING_VIEW } from "@/lib/services/closing/permissions";
+import { yearClosingReport } from "@/lib/services/closing/report";
 import {
   balanceSheet,
   cashBankBook,
@@ -337,11 +341,117 @@ export const REPORTS = {
   },
   "bank-reconciliation": {
     title: "Bank Reconciliation Statement",
-    permission: ["bank.reconcile", "bank.reconcile_approve"],
+    permission: ["bank.reconcile", "bank.reconcile_approve", "audit.view"],
     schema: z.object({ accountId: uuid, asOf: isoDate, statementBalance: z.string().regex(/^-?\d+(\.\d{1,2})?$/).optional() }),
     run: (soc: string, p: { accountId: string; asOf: string; statementBalance?: string }) =>
       computeReconciliation({ societyId: soc, ...p }),
     toDoc: (data: ReconciliationStatement): Body => reconciliationDoc(data),
+  },
+  "fund-schedule": {
+    title: "Fund-wise Statement",
+    permission: ["accounting.view", "funds.view", "audit.view"],
+    schema: rangeSchema,
+    run: (soc: string, p: { from: string; to: string }) => fundSchedule({ societyId: soc, ...p }),
+    toDoc: (data: Awaited<ReturnType<typeof fundSchedule>>): Body => ({
+      title: "Fund-wise Statement",
+      period: range(data),
+      filters: [],
+      sections: [
+        {
+          columns: [
+            { key: "fund", label: "Fund", width: 3 },
+            { key: "opening", label: "Opening", type: "money" },
+            { key: "additions", label: "Additions", type: "money" },
+            { key: "utilisations", label: "Utilised", type: "money" },
+            { key: "closing", label: "Closing", type: "money" },
+            { key: "invested", label: "Invested", type: "money" },
+            { key: "uninvested", label: "Uninvested", type: "money" },
+          ],
+          rows: [
+            ...data.funds.map((f) => ({
+              cells: {
+                fund: `${f.code}  ${f.name}${f.controlAccountCode ? ` (${f.controlAccountCode})` : ""}${f.isActive ? "" : " (inactive)"}`,
+                opening: f.opening,
+                additions: f.additions,
+                utilisations: f.utilisations,
+                closing: f.closing,
+                invested: f.invested,
+                uninvested: f.uninvested,
+              },
+            })),
+            { cells: { fund: "Total", ...data.totals }, style: "total" as const },
+          ],
+        },
+      ],
+      notes: [
+        "Balances are from each fund's own ledger; investments are fund-tagged asset ledgers (e.g. fixed deposits).",
+        ...data.funds.filter((f) => f.overdrawn).map((f) => `WARNING: ${f.name} is overdrawn.`),
+        ...data.funds.filter((f) => f.overInvested).map((f) => `WARNING: ${f.name} has more invested than its balance.`),
+        ...(data.reconciled ? [] : ["WARNING: the fund register does not agree with the books."]),
+      ],
+      fileName: `Fund-Statement_${data.from}_${data.to}`,
+    }),
+  },
+  "year-closing": {
+    title: "Financial Year Closing Report",
+    permission: CLOSING_VIEW,
+    schema: z.object({ financialYearId: uuid }),
+    run: (soc: string, p: { financialYearId: string }) => yearClosingReport(soc, p.financialYearId),
+    toDoc: (data: Awaited<ReturnType<typeof yearClosingReport>>): Body => data.document,
+  },
+  "audit-observations": {
+    title: "Audit Observations",
+    permission: ["audit.view", "audit.manage", "audit.observe", "audit.rectify"],
+    schema: z.object({
+      financialYearId: uuid.optional(),
+      sessionId: uuid.optional(),
+      status: z.enum(["open", "in_review", "rectified"]).optional(),
+    }),
+    run: (soc: string, p: { financialYearId?: string; sessionId?: string; status?: string }) =>
+      observationsReport({ societyId: soc, ...p }),
+    toDoc: (data: Awaited<ReturnType<typeof observationsReport>>): Body => ({
+      title: "Audit Observations and Rectification Status",
+      period: data.rows[0] ? `Financial year ${[...new Set(data.rows.map((r) => r.financialYear))].join(", ")}` : "",
+      filters: [],
+      sections: [
+        {
+          title: "Summary",
+          columns: [
+            { key: "name", label: "Status", width: 3 },
+            { key: "n", label: "Count", type: "number" },
+          ],
+          rows: [
+            { cells: { name: "Open", n: data.summary.open } },
+            { cells: { name: "Awaiting auditor's review", n: data.summary.inReview } },
+            { cells: { name: "Rectified", n: data.summary.rectified } },
+            { cells: { name: "Total", n: data.summary.total }, style: "total" as const },
+            { cells: { name: "High / critical not yet rectified", n: data.summary.highOrCritical }, style: "muted" as const },
+          ],
+        },
+        {
+          title: "Observations",
+          columns: [
+            { key: "no", label: "No.", width: 1 },
+            { key: "observation", label: "Observation", width: 4 },
+            { key: "severity", label: "Severity", width: 1 },
+            { key: "reference", label: "Reference", width: 1 },
+            { key: "status", label: "Status", width: 1 },
+            { key: "rectification", label: "Rectification / auditor's remarks", width: 4 },
+          ],
+          rows: data.rows.map((r) => ({
+            cells: {
+              no: `${r.financialYear} #${r.number}`,
+              observation: `${r.title}: ${r.description}`,
+              severity: r.severity,
+              reference: r.reference,
+              status: r.status.replace("_", " "),
+              rectification: [r.rectification, r.auditorRemarks ? `Auditor: ${r.auditorRemarks}` : null].filter(Boolean).join(" | "),
+            },
+          })),
+        },
+      ],
+      fileName: "Audit-Observations",
+    }),
   },
 } as const;
 

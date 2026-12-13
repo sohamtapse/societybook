@@ -69,3 +69,29 @@ export async function financialYearOf(societyId: string, date: string) {
     ? { id: String(fy.id), label: String(fy.label), startDate: String(fy.start_date), endDate: String(fy.end_date) }
     : null;
 }
+
+/**
+ * Year-end closing entries (and reversals of them, made when a year is reopened) move the year's
+ * income and expenditure into General Reserve. They are dated on the last day of the year, so a
+ * report "as on" that day would otherwise show every income and expense ledger at nil.
+ *
+ * Rule: a closing entry takes effect AFTER the day it is dated. A report as on the year-end date
+ * (trial balance, balance sheet) shows the year's income and expenditure; a report as on any later
+ * date sees them closed into reserves. Income & expenditure and expense reports for a period never
+ * count closing entries (pass a cutoff of "0001-01-01").
+ *
+ * `e` is the journal_entries alias, `cutoff` the as-on date: closing entries dated on or after it
+ * are left out.
+ */
+export function isClosingEntry(e: SQL) {
+  return sql`(${e}.source_type = 'year_closing' OR (${e}.source_type = 'reversal' AND EXISTS (
+    SELECT 1 FROM journal_entries ce WHERE ce.society_id = ${e}.society_id AND ce.id = ${e}.reversed_entry_id
+      AND ce.source_type = 'year_closing')))`;
+}
+
+export function excludeClosingFrom(e: SQL, cutoff: string) {
+  return sql`NOT (${isClosingEntry(e)} AND ${e}.entry_date >= ${cutoff})`;
+}
+
+/** For period reports of income / expenditure: closing entries never count. */
+export const ALWAYS = "0001-01-01";

@@ -10,6 +10,7 @@ import { fmt, parseMoney, sumMoney } from "@/lib/accounting/money";
 import { logSocietyAction } from "@/lib/audit";
 import { getSystemAccount } from "./chart-of-accounts";
 import { postJournalEntry, type JournalLineInput } from "./posting";
+import { carriedForwardInto } from "@/lib/services/closing/year-closing";
 
 export interface OpeningBalanceInput {
   societyId: string;
@@ -54,6 +55,19 @@ export async function postOpeningBalances(input: OpeningBalanceInput) {
       .where(and(eq(financialYears.societyId, input.societyId), eq(financialYears.id, input.financialYearId)))
       .limit(1);
     if (!fy) throw new AccountingError("Financial year not found", "NOT_FOUND", 404);
+    if (fy.status === "closed") {
+      throw new AccountingError(`${fy.label} is closed`, "FY_CLOSED", 422);
+    }
+    // When the previous year was closed here, its balances ARE this year's opening balances (the
+    // ledger is cumulative). Entering them again would count them twice.
+    const carried = await carriedForwardInto(tx, input.societyId, fy);
+    if (carried) {
+      throw new AccountingError(
+        `Opening balances of ${fy.label} are carried forward from closing ${carried.fromYear}. Post any correction as a journal entry instead`,
+        "OPENING_CARRIED_FORWARD",
+        409
+      );
+    }
 
     const prior = await tx
       .select({ id: journalEntries.id, status: journalEntries.status })

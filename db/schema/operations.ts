@@ -93,6 +93,8 @@ export const attachments = pgTable(
     mimeType: varchar("mime_type", { length: 128 }).notNull(),
     sizeBytes: integer("size_bytes").notNull(),
     objectKey: text("object_key").notNull(),
+    /** Audit documents: final_report | management_letter | working_paper | rectification_evidence | other. */
+    category: varchar("category", { length: 32 }),
     uploadedByUserId: uuid("uploaded_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),

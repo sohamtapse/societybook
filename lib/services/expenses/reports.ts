@@ -5,6 +5,7 @@ import { isValidIsoDate } from "@/lib/accounting/dates";
 import { money, sumMoney } from "@/lib/accounting/money";
 import { todayIst } from "@/lib/services/collections/common";
 import { listVendorsWithBalances } from "./vendors";
+import { ALWAYS, excludeClosingFrom } from "@/lib/services/reports/common";
 
 function assertRange(from: string | undefined, to: string) {
   if (!isValidIsoDate(to)) throw new AccountingError("to must be YYYY-MM-DD", "INVALID_DATE", 400);
@@ -29,6 +30,7 @@ export async function expenseByCategory(params: { societyId: string; from?: stri
     WHERE l.society_id = ${params.societyId} AND a.account_type = 'expense'
       AND e.status IN ('posted','reversed')
       AND l.entry_date >= ${params.from ?? "0001-01-01"} AND l.entry_date <= ${params.to}
+      AND ${excludeClosingFrom(sql`e`, ALWAYS)}
     GROUP BY a.id, a.code, a.name
     HAVING COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) <> 0
     ORDER BY a.code`);

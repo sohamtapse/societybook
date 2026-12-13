@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
+import { AUDITOR_ROLE_NAME, STANDARD_ROLES, grantAuditorPermissions } from "@/lib/services/roles/standard";
 import { societyRoles } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
@@ -31,19 +32,14 @@ export async function GET(request: NextRequest) {
 
     // If society has no roles initialized yet, seed standard Maharashtra society roles
     if (rolesList.length === 0) {
-      const standardRoles = [
-        { name: "Society Admin", description: "Full society administrative privileges", isSystemAdmin: true },
-        { name: "Chairman", description: "Managing committee chairman with approval authorities", isSystemAdmin: false },
-        { name: "Secretary", description: "Society secretary managing operations and communications", isSystemAdmin: false },
-        { name: "Treasurer", description: "Managing financial records and accounting approvals", isSystemAdmin: false },
-        { name: "Accountant", description: "Day-to-day bookkeeper and invoice clerk", isSystemAdmin: false },
-        { name: "Committee Member", description: "Managing committee member with review rights", isSystemAdmin: false },
-      ];
+      const standardRoles = STANDARD_ROLES;
 
       rolesList = await db
         .insert(societyRoles)
         .values(standardRoles.map((r) => ({ ...r, societyId: staff.societyId })))
         .returning();
+      const auditorRole = rolesList.find((r) => r.name === AUDITOR_ROLE_NAME);
+      if (auditorRole) await grantAuditorPermissions(db, staff.societyId, auditorRole.id);
     }
 
     return Response.json({ roles: rolesList });

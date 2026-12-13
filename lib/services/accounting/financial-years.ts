@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { accountingPeriods, financialYears, societySettings } from "@/db/schema";
 import { AccountingError } from "@/lib/accounting/errors";
@@ -54,69 +54,7 @@ export async function createFinancialYear(params: {
   const result = await db.transaction(async (tx: DbTx) => {
     // serialise FY creation per society so overlap checks are race-free
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"fy:" + societyId}, 0))`);
-
-    const { month, day } = await getSocietyFySettings(tx, societyId);
-    const spec = buildFinancialYear(startYear, month, day);
-
-    const [overlap] = await tx
-      .select({ label: financialYears.label })
-      .from(financialYears)
-      .where(
-        and(
-          eq(financialYears.societyId, societyId),
-          lt(financialYears.startDate, spec.endDate),
-          gt(financialYears.endDate, spec.startDate)
-        )
-      )
-      .limit(1);
-    if (overlap) {
-      throw new AccountingError(
-        `Financial year overlaps existing year ${overlap.label}`,
-        "FY_OVERLAP",
-        409
-      );
-    }
-
-    const [anyCurrent] = await tx
-      .select({ id: financialYears.id })
-      .from(financialYears)
-      .where(and(eq(financialYears.societyId, societyId), eq(financialYears.isCurrent, true)))
-      .limit(1);
-    const becomeCurrent = params.makeCurrent === true || !anyCurrent;
-    if (becomeCurrent && anyCurrent) {
-      await tx
-        .update(financialYears)
-        .set({ isCurrent: false })
-        .where(and(eq(financialYears.societyId, societyId), eq(financialYears.isCurrent, true)));
-    }
-
-    const [fy] = await tx
-      .insert(financialYears)
-      .values({
-        societyId,
-        label: spec.label,
-        startDate: spec.startDate,
-        endDate: spec.endDate,
-        status: "open",
-        isCurrent: becomeCurrent,
-      })
-      .returning();
-
-    const periods = await tx
-      .insert(accountingPeriods)
-      .values(
-        spec.periods.map((p) => ({
-          societyId,
-          financialYearId: fy.id,
-          periodNumber: p.periodNumber,
-          name: p.name,
-          startDate: p.startDate,
-          endDate: p.endDate,
-        }))
-      )
-      .returning();
-
-    return { ...fy, periods: periods.sort((a, b) => a.periodNumber - b.periodNumber) };
+    return insertFinancialYear(tx, { societyId, startYear, makeCurrent: params.makeCurrent === true });
   });
 
   await logSocietyAction({
@@ -129,6 +67,76 @@ export async function createFinancialYear(params: {
     metadata: { label: result.label },
   });
   return result;
+}
+
+/**
+ * Inserts a financial year and its 12 periods inside the caller's transaction. The caller must hold
+ * the society's "fy:" advisory lock. The year becomes current when asked to, or when no year is
+ * current yet.
+ */
+export async function insertFinancialYear(
+  tx: DbTx,
+  params: { societyId: string; startYear: number; makeCurrent: boolean }
+) {
+  const { societyId, startYear } = params;
+  const { month, day } = await getSocietyFySettings(tx, societyId);
+  const spec = buildFinancialYear(startYear, month, day);
+
+  const [overlap] = await tx
+    .select({ label: financialYears.label })
+    .from(financialYears)
+    .where(
+      and(
+        eq(financialYears.societyId, societyId),
+        lt(financialYears.startDate, spec.endDate),
+        gt(financialYears.endDate, spec.startDate)
+      )
+    )
+    .limit(1);
+  if (overlap) {
+    throw new AccountingError(`Financial year overlaps existing year ${overlap.label}`, "FY_OVERLAP", 409);
+  }
+
+  const [anyCurrent] = await tx
+    .select({ id: financialYears.id })
+    .from(financialYears)
+    .where(and(eq(financialYears.societyId, societyId), eq(financialYears.isCurrent, true)))
+    .limit(1);
+  const becomeCurrent = params.makeCurrent || !anyCurrent;
+  if (becomeCurrent && anyCurrent) {
+    await tx
+      .update(financialYears)
+      .set({ isCurrent: false })
+      .where(and(eq(financialYears.societyId, societyId), eq(financialYears.isCurrent, true)));
+  }
+
+  const [fy] = await tx
+    .insert(financialYears)
+    .values({
+      societyId,
+      label: spec.label,
+      startDate: spec.startDate,
+      endDate: spec.endDate,
+      status: "open",
+      isCurrent: becomeCurrent,
+    })
+    .returning();
+
+  const periods = await tx
+    .insert(accountingPeriods)
+    .values(
+      spec.periods.map((p) => ({
+        societyId,
+        financialYearId: fy.id,
+        periodNumber: p.periodNumber,
+        name: p.name,
+        startDate: p.startDate,
+        endDate: p.endDate,
+      }))
+    )
+    .returning();
+
+  return { ...fy, periods: periods.sort((a, b) => a.periodNumber - b.periodNumber) };
 }
 
 export async function setCurrentFinancialYear(params: {
@@ -173,6 +181,8 @@ export async function setPeriodLock(params: {
   periodId: string;
   locked: boolean;
   userId: string;
+  /** Why a period is being unlocked; kept in the audit log. */
+  reason?: string | null;
 }) {
   const { societyId, periodId, locked, userId } = params;
   const updated = await db.transaction(async (tx) => {
@@ -210,7 +220,56 @@ export async function setPeriodLock(params: {
     action: locked ? "accounting.period.lock" : "accounting.period.unlock",
     entityType: "accounting_periods",
     entityId: periodId,
-    metadata: { name: updated.name },
+    metadata: { name: updated.name, ...(params.reason?.trim() ? { reason: params.reason.trim() } : {}) },
   });
   return updated;
+}
+
+/**
+ * Locks every still-open period of a financial year up to and including `throughPeriodNumber`
+ * (month-end close: "lock everything up to September"). Periods already locked are left as they are.
+ */
+export async function lockPeriodsThrough(params: {
+  societyId: string;
+  financialYearId: string;
+  throughPeriodNumber: number;
+  userId: string;
+}) {
+  const { societyId, financialYearId, throughPeriodNumber, userId } = params;
+  if (!Number.isInteger(throughPeriodNumber) || throughPeriodNumber < 1 || throughPeriodNumber > 12) {
+    throw new AccountingError("throughPeriodNumber must be between 1 and 12", "INVALID_PERIOD", 400);
+  }
+  const locked = await db.transaction(async (tx) => {
+    const [fy] = await tx
+      .select()
+      .from(financialYears)
+      .where(and(eq(financialYears.societyId, societyId), eq(financialYears.id, financialYearId)))
+      .for("update")
+      .limit(1);
+    if (!fy) throw new AccountingError("Financial year not found", "NOT_FOUND", 404);
+    return tx
+      .update(accountingPeriods)
+      .set({ isLocked: true, lockedAt: new Date(), lockedByUserId: userId })
+      .where(
+        and(
+          eq(accountingPeriods.societyId, societyId),
+          eq(accountingPeriods.financialYearId, financialYearId),
+          eq(accountingPeriods.isLocked, false),
+          lte(accountingPeriods.periodNumber, throughPeriodNumber)
+        )
+      )
+      .returning({ id: accountingPeriods.id, name: accountingPeriods.name });
+  });
+  if (locked.length) {
+    await logSocietyAction({
+      societyId,
+      actorType: "staff",
+      actorId: userId,
+      action: "accounting.period.lock_through",
+      entityType: "financial_years",
+      entityId: financialYearId,
+      metadata: { throughPeriodNumber, periods: locked.map((p) => p.name) },
+    });
+  }
+  return { lockedCount: locked.length, periods: locked };
 }

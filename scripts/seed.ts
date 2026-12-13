@@ -44,6 +44,11 @@ async function seed() {
     { code: "reports.export", module: "reports", description: "Export audit and statutory reports" },
     { code: "bank.reconcile", module: "bank", description: "Import bank statements, match transactions and prepare bank reconciliations" },
     { code: "bank.reconcile_approve", module: "bank", description: "Approve and reopen bank reconciliations" },
+    { code: "accounting.close_year", module: "accounting", description: "Close and reopen financial years (year-end closing)" },
+    { code: "audit.view", module: "audit", description: "View the audit module: sessions, observations, schedules and attachments" },
+    { code: "audit.manage", module: "audit", description: "Create and close audit sessions and upload audit documents" },
+    { code: "audit.observe", module: "audit", description: "Auditor: record observations, verify rectifications, submit the audit" },
+    { code: "audit.rectify", module: "audit", description: "Respond to audit observations with rectification details" },
   ];
 
   for (const perm of corePermissions) {

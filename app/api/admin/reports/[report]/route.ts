@@ -11,7 +11,8 @@ import { renderReport } from "@/lib/services/reports/export";
  * GET /api/admin/reports/{report}?format=json|csv|xlsx|pdf&...
  * JSON returns { report, data, document } (document = the export table model, for on-screen display).
  * Reports: cash-book, bank-book, general-ledger, trial-balance, balance-sheet, income-expenditure,
- * receivables, payables, bank-reconciliation. File formats also need reports.export.
+ * receivables, payables, bank-reconciliation, fund-schedule, year-closing, audit-observations.
+ * File formats also need reports.export.
  */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ report: string }> }) {
   try {

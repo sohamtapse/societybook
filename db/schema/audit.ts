@@ -7,11 +7,14 @@ import {
   jsonb,
   index,
   unique,
+  uniqueIndex,
   foreignKey,
+  integer,
+  date,
 } from "drizzle-orm/pg-core";
 import { societies } from "./platform";
 import { users } from "./auth";
-import { financialYears } from "./accounting";
+import { financialYears, journalEntries } from "./accounting";
 
 // ============================================================
 // AUDIT & COMPLIANCE MODULE
@@ -58,6 +61,16 @@ export const auditSessions = pgTable(
     status: varchar("status", { length: 32 }).notNull().default("in_progress"), // in_progress | submitted | closed
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    auditType: varchar("audit_type", { length: 32 }).notNull().default("statutory"), // statutory | internal | concurrent | special
+    title: varchar("title", { length: 255 }),
+    scope: text("scope"),
+    auditorFirm: varchar("auditor_firm", { length: 255 }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    reopenedAt: timestamp("reopened_at", { withTimezone: true }),
+    reopenReason: text("reopen_reason"),
+    /** Observations are numbered 1, 2, 3 … within a session. */
+    nextObservationNumber: integer("next_observation_number").notNull().default(1),
   },
   (table) => [
     unique("audit_sessions_society_id_id_uq").on(table.societyId, table.id),
@@ -87,17 +100,62 @@ export const auditObservations = pgTable(
     rectificationNotes: text("rectification_notes"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    observationNumber: integer("observation_number"),
+    category: varchar("category", { length: 64 }),
+    /** Free reference, e.g. a voucher or bill number. */
+    referenceText: varchar("reference_text", { length: 255 }),
+    journalEntryId: uuid("journal_entry_id"),
+    dueDate: date("due_date"),
+    raisedByUserId: uuid("raised_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    respondedByUserId: uuid("responded_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    respondedAt: timestamp("responded_at", { withTimezone: true }),
+    auditorRemarks: text("auditor_remarks"),
+    verifiedByUserId: uuid("verified_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
   },
   (table) => [
+    unique("audit_observations_society_id_id_uq").on(table.societyId, table.id),
     foreignKey({
       columns: [table.societyId, table.auditSessionId],
       foreignColumns: [auditSessions.societyId, auditSessions.id],
       name: "audit_observations_session_fk",
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.societyId, table.journalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "audit_observations_je_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("audit_observations_number_uq").on(table.societyId, table.auditSessionId, table.observationNumber),
     index("audit_observations_society_session_idx").on(
       table.societyId,
       table.auditSessionId
     ),
+  ]
+);
+
+/** Append-only history of each observation: raised, edited, responded, returned, accepted. */
+export const auditObservationEvents = pgTable(
+  "audit_observation_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    observationId: uuid("observation_id").notNull(),
+    event: varchar("event", { length: 32 }).notNull(),
+    fromStatus: varchar("from_status", { length: 32 }),
+    toStatus: varchar("to_status", { length: 32 }),
+    note: text("note"),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.observationId],
+      foreignColumns: [auditObservations.societyId, auditObservations.id],
+      name: "audit_observation_events_obs_fk",
+    }).onDelete("cascade"),
+    index("audit_observation_events_obs_idx").on(table.societyId, table.observationId, table.createdAt),
   ]
 );
 

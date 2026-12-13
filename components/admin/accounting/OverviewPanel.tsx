@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toastError, useToast } from "@/components/ui/toast";
+import { useConfirm } from "@/components/ui/confirm";
 import {
   CalendarPlus,
   CheckCircle2,
@@ -208,7 +209,14 @@ function SetUpOverview({ data, perms, refresh, goTo }: Omit<PanelProps, "flats">
         {[...data.financialYears]
           .sort((a, b) => b.startDate.localeCompare(a.startDate))
           .map((fy) => (
-            <FinancialYearCard key={fy.id} fy={fy} perms={perms} refresh={refresh} />
+            <FinancialYearCard
+              key={fy.id}
+              fy={fy}
+              // The year today's date falls in: entries are booked by date, whatever year is marked current.
+              todaysYear={data.financialYears.find((y) => y.startDate <= todayIso() && todayIso() <= y.endDate) ?? null}
+              perms={perms}
+              refresh={refresh}
+            />
           ))}
       </div>
 
@@ -276,21 +284,31 @@ function HealthStat({
 
 function FinancialYearCard({
   fy,
+  todaysYear,
   perms,
   refresh,
 }: {
   fy: FinancialYear;
+  todaysYear: FinancialYear | null;
   perms: PanelProps["perms"];
   refresh: PanelProps["refresh"];
 }) {
   const toast = useToast();
+  const askConfirm = useConfirm();
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Period | null>(null);
+  const [unlocking, setUnlocking] = useState<Period | null>(null);
+  const [unlockReason, setUnlockReason] = useState("");
+  const [throughOpen, setThroughOpen] = useState(false);
+  const [through, setThrough] = useState(1);
 
-  async function toggleLock(p: Period) {
+  async function toggleLock(p: Period, reason?: string) {
     setBusy(p.id);
     try {
-      await api(`/api/admin/accounting/periods/${p.id}/lock`, { method: "POST", body: { locked: !p.isLocked } });
+      await api(`/api/admin/accounting/periods/${p.id}/lock`, {
+        method: "POST",
+        body: { locked: !p.isLocked, ...(reason ? { reason } : {}) },
+      });
       toast.success(p.isLocked ? `Unlocked ${p.name}` : `Locked ${p.name}`);
       await refresh(["financialYears"]);
     } catch (e) {
@@ -298,10 +316,49 @@ function FinancialYearCard({
     } finally {
       setBusy(null);
       setConfirm(null);
+      setUnlocking(null);
+      setUnlockReason("");
+    }
+  }
+
+  async function lockThrough() {
+    setBusy("through");
+    try {
+      const res = await api<{ lockedCount: number }>(`/api/admin/accounting/periods/lock-through`, {
+        method: "POST",
+        body: { financialYearId: fy.id, throughPeriodNumber: through },
+      });
+      const name = fy.periods.find((p) => p.periodNumber === through)?.name ?? `period ${through}`;
+      toast.success(
+        res.lockedCount ? `Locked ${res.lockedCount} period${res.lockedCount === 1 ? "" : "s"} up to ${name}` : `Every period up to ${name} was already locked`
+      );
+      await refresh(["financialYears"]);
+      setThroughOpen(false);
+    } catch (e) {
+      toastError(toast, e);
+    } finally {
+      setBusy(null);
     }
   }
 
   async function makeCurrent() {
+    const t = todayIso();
+    if (!(fy.startDate <= t && t <= fy.endDate)) {
+      const ok = await askConfirm({
+        title: `Make FY ${fy.label} current?`,
+        message: (
+          <>
+            Today ({fmtDate(t)}) is not in FY {fy.label} ({fmtDate(fy.startDate)} – {fmtDate(fy.endDate)})
+            {todaysYear ? <>; it falls in FY {todaysYear.label}</> : null}. Marking it current does not change where
+            entries go: bills, receipts and journals are always booked into the year of their date. Usually the
+            current year should be the one today falls in.
+          </>
+        ),
+        confirmLabel: `Make FY ${fy.label} current anyway`,
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
     setBusy("current");
     try {
       await api(`/api/admin/accounting/financial-years/${fy.id}`, { method: "PATCH", body: { isCurrent: true } });
@@ -316,6 +373,7 @@ function FinancialYearCard({
 
   const today = todayIso();
   const locked = fy.periods.filter((p) => p.isLocked).length;
+  const todayOutside = fy.isCurrent && !(fy.startDate <= today && today <= fy.endDate);
 
   return (
     <Card className="p-4 sm:p-5 space-y-4">
@@ -332,12 +390,46 @@ function FinancialYearCard({
             {fmtDate(fy.startDate)} – {fmtDate(fy.endDate)} · {locked}/12 periods locked
           </span>
         </div>
-        {!fy.isCurrent && perms.canManageSetup && fy.status !== "closed" && (
-          <Button variant="ghost" onClick={makeCurrent} loading={busy === "current"}>
-            Make current
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {perms.canApprove && fy.status !== "closed" && locked < fy.periods.length && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                // Default: up to the last month that has ended.
+                const ended = fy.periods.filter((p) => p.endDate < today);
+                setThrough(ended.length ? ended[ended.length - 1].periodNumber : 1);
+                setThroughOpen(true);
+              }}
+            >
+              <Lock className="w-3.5 h-3.5" /> Lock up to…
+            </Button>
+          )}
+          {!fy.isCurrent && perms.canManageSetup && fy.status !== "closed" && (
+            <Button variant="ghost" onClick={makeCurrent} loading={busy === "current"}>
+              Make current
+            </Button>
+          )}
+        </div>
       </div>
+      {todayOutside && (
+        <div
+          role="note"
+          className="flex items-start gap-2 p-3 rounded-lg text-xs bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-px" />
+          <span>
+            FY {fy.label} is marked current, but today ({fmtDate(today)}) is{" "}
+            {todaysYear ? (
+              <>
+                in FY {todaysYear.label}. New bills, receipts and journals dated today go into FY {todaysYear.label}.
+                {perms.canManageSetup && todaysYear.status !== "closed" && <> Use “Make current” on FY {todaysYear.label}.</>}
+              </>
+            ) : (
+              <>outside every financial year set up. Add the financial year for today.</>
+            )}
+          </span>
+        </div>
+      )}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {fy.periods.map((p) => {
           const isNow = p.startDate <= today && today <= p.endDate;
@@ -360,7 +452,7 @@ function FinancialYearCard({
               </div>
               {perms.canApprove && fy.status !== "closed" ? (
                 <button
-                  onClick={() => (p.isLocked ? toggleLock(p) : setConfirm(p))}
+                  onClick={() => (p.isLocked ? setUnlocking(p) : setConfirm(p))}
                   disabled={busy === p.id}
                   aria-label={`${p.isLocked ? "Unlock" : "Lock"} ${p.name}`}
                   title={p.isLocked ? "Unlock period" : "Lock period"}
@@ -389,6 +481,82 @@ function FinancialYearCard({
             </Button>
             <Button onClick={() => toggleLock(confirm)} loading={busy === confirm.id}>
               <Lock className="w-3.5 h-3.5" /> Lock period
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {unlocking && (
+        <Modal
+          title={`Unlock ${unlocking.name}?`}
+          icon={<LockOpen className="w-5 h-5 text-amber-600" />}
+          onClose={() => {
+            setUnlocking(null);
+            setUnlockReason("");
+          }}
+        >
+          <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+            Entries can again be posted into {fmtDate(unlocking.startDate)} – {fmtDate(unlocking.endDate)}. The unlock is
+            recorded in the audit log with the reason below.
+          </p>
+          <Field label="Reason">
+            <textarea
+              className={inputCls}
+              rows={2}
+              maxLength={1000}
+              name="unlock-reason"
+              value={unlockReason}
+              onChange={(e) => setUnlockReason(e.target.value)}
+              placeholder="e.g. correcting a misposted bank charge"
+            />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setUnlocking(null);
+                setUnlockReason("");
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => toggleLock(unlocking, unlockReason.trim())}
+              loading={busy === unlocking.id}
+              disabled={unlockReason.trim().length < 3}
+            >
+              <LockOpen className="w-3.5 h-3.5" /> Unlock period
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {throughOpen && (
+        <Modal title={`Lock periods — FY ${fy.label}`} icon={<Lock className="w-5 h-5 text-amber-600" />} onClose={() => setThroughOpen(false)}>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+            Month-end close: every open period from the start of the year up to the chosen month is locked. Periods
+            already locked stay locked.
+          </p>
+          <Field label="Lock up to and including">
+            <select
+              className={inputCls}
+              name="lock-through"
+              value={through}
+              onChange={(e) => setThrough(Number(e.target.value))}
+            >
+              {fy.periods.map((p) => (
+                <option key={p.id} value={p.periodNumber}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setThroughOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={lockThrough} loading={busy === "through"}>
+              <Lock className="w-3.5 h-3.5" /> Lock periods
             </Button>
           </div>
         </Modal>
