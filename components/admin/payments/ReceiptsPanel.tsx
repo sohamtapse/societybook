@@ -5,6 +5,7 @@ import { Download, Printer, ReceiptText, RefreshCw } from "lucide-react";
 import { Badge, Button, Card, EmptyState, ErrorBanner, Field, Loading, TableWrap, inputCls, numCls, tdCls, thCls } from "@/components/admin/accounting/ui";
 import { MODE_LABEL, fmtDate, inr, todayIndia, useLoad, type PaymentMode } from "@/components/collections/shared";
 import type { PayPanelProps } from "./PaymentsClient";
+import { downloadCsv } from "@/lib/csv";
 
 interface ReceiptRow {
   id: string;
@@ -19,9 +20,6 @@ interface ReceiptRow {
   reference: string | null;
 }
 
-function csvCell(v: string) {
-  return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-}
 
 export function ReceiptsPanel({ flats }: PayPanelProps) {
   const today = todayIndia();
@@ -37,23 +35,21 @@ export function ReceiptsPanel({ flats }: PayPanelProps) {
   const list = useLoad<{ receipts: ReceiptRow[]; totalIssued: string }>(valid ? `/api/admin/receipts?${qs}` : null);
   const rows = list.data?.receipts;
 
-  function downloadCsv() {
+  function exportCsv() {
     if (!rows) return;
-    const lines = [
-      ["Receipt no.", "Date", "Flat", "Mode", "Reference", "Amount", "Status"].join(","),
-      ...rows.map((r) =>
-        [r.receiptNumber, r.receiptDate, r.flatLabel, MODE_LABEL[r.paymentMode] ?? r.paymentMode, r.reference ?? "", r.amount, r.status]
-          .map((v) => csvCell(String(v)))
-          .join(",")
-      ),
-    ];
-    const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `receipts_${from || "start"}_${to || "today"}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(`receipts_${from || "start"}_${to || "today"}.csv`, [
+      ["Receipt no.", "Date", "Flat", "Mode", "Reference", "Amount", "Status"],
+      ...rows.map((r) => [
+        r.receiptNumber,
+        r.receiptDate,
+        r.flatLabel,
+        MODE_LABEL[r.paymentMode] ?? r.paymentMode,
+        // buildCsv keeps long references (UTR 313656846465165) as text, not 3.14E+14.
+        r.reference ?? "",
+        r.amount,
+        r.status,
+      ]),
+    ]);
   }
 
   return (
@@ -83,7 +79,7 @@ export function ReceiptsPanel({ flats }: PayPanelProps) {
             </Field>
           </div>
           <div className="flex gap-1 ml-auto">
-            <Button variant="secondary" onClick={downloadCsv} disabled={!rows?.length}>
+            <Button variant="secondary" onClick={exportCsv} disabled={!rows?.length}>
               <Download className="w-3.5 h-3.5" /> CSV
             </Button>
             <Button variant="ghost" onClick={list.reload} loading={list.loading} aria-label="Refresh">

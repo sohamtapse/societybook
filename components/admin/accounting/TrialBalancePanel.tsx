@@ -43,17 +43,9 @@ interface Tb {
 
 const TYPE_ORDER: Account["accountType"][] = ["asset", "liability", "equity", "income", "expense"];
 
-export function downloadCsv(filename: string, rows: Array<Array<string | number>>) {
-  const csv = rows
-    .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
-    .join("\r\n");
-  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
+// Excel-safe CSV (UTF-8 BOM, formula guard, long references kept as text); used by the ledger panels too.
+import { downloadCsv } from "@/lib/csv";
+export { downloadCsv };
 
 export function TrialBalancePanel({ data, goTo }: PanelProps) {
   const toast = useToast();

@@ -1,5 +1,6 @@
 import pdfmake from "pdfmake";
 import * as XLSX from "xlsx";
+import { CSV_BOM, csvCell, csvText } from "@/lib/csv";
 
 /**
  * One tabular model for every exported report, rendered to CSV, Excel (XLSX) or PDF. Each format
@@ -104,15 +105,12 @@ export function csvSafeText(s: string) {
   return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
 }
 
-function csvCell(v: string) {
-  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-}
-
 function plainValue(col: ReportColumn, v: string | number | null | undefined): string {
   if (v === null || v === undefined) return "";
   const s = String(v);
   if (col.type === "money" || col.type === "number") return /^-?\d+(\.\d+)?$/.test(s) ? s : csvSafeText(s);
-  return csvSafeText(s);
+  // Text columns: long references stay text in Excel (no 3.14E+14), formulas are neutralised.
+  return csvText(s);
 }
 
 export function renderCsv(doc: ReportDocument): Uint8Array {
@@ -139,7 +137,7 @@ export function renderCsv(doc: ReportDocument): Uint8Array {
     for (const n of doc.notes) out.push(csvCell(csvSafeText(n)));
   }
   // BOM so Excel opens UTF-8 (₹, Marathi names) correctly.
-  return new TextEncoder().encode("﻿" + out.join("\r\n") + "\r\n");
+  return new TextEncoder().encode(CSV_BOM + out.join("\r\n") + "\r\n");
 }
 
 // ------------------------------------------------------------------ XLSX
