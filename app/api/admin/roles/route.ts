@@ -2,7 +2,13 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
-import { AUDITOR_ROLE_NAME, STANDARD_ROLES, grantAuditorPermissions } from "@/lib/services/roles/standard";
+import {
+  AUDITOR_ROLE_NAME,
+  COMPLAINT_MANAGER_ROLE_NAME,
+  STANDARD_ROLES,
+  grantAuditorPermissions,
+  grantComplaintManagerPermissions,
+} from "@/lib/services/roles/standard";
 import { societyRoles } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
@@ -40,6 +46,8 @@ export async function GET(request: NextRequest) {
         .returning();
       const auditorRole = rolesList.find((r) => r.name === AUDITOR_ROLE_NAME);
       if (auditorRole) await grantAuditorPermissions(db, staff.societyId, auditorRole.id);
+      const complaintRole = rolesList.find((r) => r.name === COMPLAINT_MANAGER_ROLE_NAME);
+      if (complaintRole) await grantComplaintManagerPermissions(db, staff.societyId, complaintRole.id);
     }
 
     return Response.json({ roles: rolesList });

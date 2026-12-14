@@ -12,7 +12,10 @@
     "db:collections": "tsx scripts/apply-sql.ts db/sql/collections_schema.sql",
     "db:expenses": "tsx scripts/apply-sql.ts db/sql/expenses_schema.sql",
     "db:reporting": "tsx scripts/apply-sql.ts db/sql/reporting_schema.sql",
-    "db:audit": "tsx scripts/apply-sql.ts db/sql/audit_schema.sql"
+    "db:audit": "tsx scripts/apply-sql.ts db/sql/audit_schema.sql",
+    "db:m8": "tsx scripts/apply-sql.ts db/sql/m8_schema.sql",
+    "maintenance": "tsx scripts/maintenance.ts",
+    "check:integrity": "tsx scripts/check-integrity.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1167.0",

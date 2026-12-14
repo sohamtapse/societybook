@@ -10,8 +10,10 @@ import {
   uniqueIndex,
   unique,
   foreignKey,
+  check,
 } from "drizzle-orm/pg-core";
-import { societies } from "./platform";
+import { sql } from "drizzle-orm";
+import { societies, platformUsers } from "./platform";
 import { flats } from "./society";
 
 // ============================================================
@@ -160,6 +162,11 @@ export const residentSessions = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     ipAddress: varchar("ip_address", { length: 64 }),
     userAgent: text("user_agent"),
+    /** Hash of the refresh token before the last rotation (replay detection grace window). */
+    previousTokenHash: varchar("previous_token_hash", { length: 64 }),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    revokeReason: varchar("revoke_reason", { length: 32 }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -220,3 +227,36 @@ export const loginAttempts = pgTable(
   ]
 );
 
+
+/**
+ * Staff and platform refresh sessions (residents use resident_sessions). Only a SHA-256 hash of the
+ * refresh token is stored; each refresh rotates it and replaying an older token revokes the session.
+ */
+export const authSessions = pgTable(
+  "auth_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    accountType: varchar("account_type", { length: 16 }).notNull(), // staff | platform
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    platformUserId: uuid("platform_user_id").references(() => platformUsers.id, { onDelete: "cascade" }),
+    societyId: uuid("society_id").references(() => societies.id, { onDelete: "cascade" }),
+    refreshTokenHash: varchar("refresh_token_hash", { length: 64 }).notNull(),
+    previousTokenHash: varchar("previous_token_hash", { length: 64 }),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    credentialVersion: integer("credential_version").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokeReason: varchar("revoke_reason", { length: 32 }),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    userAgent: text("user_agent"),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("auth_sessions_expires_idx").on(table.expiresAt),
+    check(
+      "auth_sessions_subject_chk",
+      sql`(${table.accountType} = 'staff' AND ${table.userId} IS NOT NULL AND ${table.platformUserId} IS NULL AND ${table.societyId} IS NOT NULL) OR (${table.accountType} = 'platform' AND ${table.platformUserId} IS NOT NULL AND ${table.userId} IS NULL AND ${table.societyId} IS NULL)`
+    ),
+  ]
+);

@@ -5,8 +5,9 @@ import { ShieldCheck, ArrowRight, Loader2 } from "lucide-react";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
 
 export default function PlatformLoginPage() {
-  const [email, setEmail] = useState("superadmin@societybook.internal");
-  const [password, setPassword] = useState("SuperAdmin@Secure2026!");
+  // Never pre-fill credentials: this page is public and its code ships to every visitor.
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const toast = useToast();
 
@@ -72,7 +73,8 @@ export default function PlatformLoginPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="superadmin@societybook.internal"
+              placeholder="operator@yourcompany.com"
+              autoComplete="username"
               className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
             />
           </div>
@@ -87,6 +89,7 @@ export default function PlatformLoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••••••"
+              autoComplete="current-password"
               className="w-full px-3 py-2 text-sm bg-zinc-950/80 border border-zinc-800 rounded-lg text-white placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-zinc-500 transition-colors"
             />
           </div>

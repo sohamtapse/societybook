@@ -1,3 +1,4 @@
+import { clientIp } from "@/lib/auth/throttle";
 import { NextRequest } from "next/server";
 import { eq, and } from "drizzle-orm";
 import { db } from "@/db";
@@ -10,7 +11,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ flatId: string }> }
 ) {
-  const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0] || "127.0.0.1";
+  const ipAddress = clientIp(request.headers);
 
   try {
     const staff = await requireSocietyStaff(undefined, "flats.reset_credentials");

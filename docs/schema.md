@@ -355,5 +355,84 @@ The auditor's other schedules (trial balance, ledger, receivables / payables, ba
 **Deferred:**
 - Year closing has no maker-checker step: one user with `accounting.close_year` runs the checks and closes.
 - A prior-year bill or payment cannot be cancelled once its year is closed (its reversal would be dated in the closed year). Post a correcting entry in the open year instead.
-- `audit_logs` are purged by `purgeExpiredAuditLogs` (default 2 days). The permanent trail for closing and audit is in `year_closings`, `audit_observation_events` and the journal itself; the general audit-log retention should be reviewed before production.
+- `audit_logs` are purged by `purgeExpiredAuditLogs` after 2 days. This is a deliberate setting (confirmed in Milestone 8, see `docs/deployment.md` section 8). The permanent trail for closing and audit is in `year_closings`, `audit_observation_events` and the journal itself.
+
+---
+
+## Milestone 8: complaints, notices, notifications, security and operations
+
+**Deploy order:** previous milestones → `npm run db:m8` → `npx tsx scripts/seed.ts` → deploy code. Everyone signs in once more after this deploy (sessions are now tracked). `db/sql/m8_schema.sql` is idempotent. It:
+- adds the tables below and the permissions `complaints.view`, `complaints.create`, `notices.view` and `notices.manage` (also in `scripts/seed.ts`);
+- gives every society 10 default complaint categories and a **Complaint Manager** role (only if they have none yet);
+- replaces the subscription-billing foreign keys with composite `(society_id, id)` keys, after first checking that no existing row crosses societies.
+
+New societies get the categories and the role from `lib/services/roles/standard.ts`.
+
+| Table | Purpose | Key columns & constraints |
+| --- | --- | --- |
+| `complaint_categories` | Per-society categories | `name` unique per society (case-insensitive), `is_active`, `sort_order`; never deleted, only retired |
+| `complaints` (extended) | Helpdesk tickets | `complaint_number` (1, 2, 3... per society, partial unique), `category_id` → categories `(society_id, id)`, `flat_id` (optional: common-area complaints have none), `status` ∈ open / in_progress / on_hold / resolved / closed, `priority` ∈ low / medium / high / urgent, `reported_via`, `due_date`, `resolution_notes`, `reopen_count`; cannot be deleted |
+| `complaint_events` | Append-only history | `event`, `from_status`, `to_status`, `note`, `is_internal`, `actor_user_id`; cannot be changed or deleted |
+| `complaint_comments` (existing) | Comments | `is_internal`; append-only like the history |
+| `notices` (extended) | Society notices | `audience` ∈ all / owners / tenants / staff, `category`, `is_pinned`, `expires_on`, `published_at`, `archived_at`; published ⇒ `published_at` set |
+| `notifications` | In-app notifications | `recipient_type` staff (`user_id`) or resident (`portal_account_id` → `flat_portal_accounts (society_id, id)`), `type`, `title`, `body`, `entity_type`, `entity_id`, `read_at` |
+| `auth_sessions` | Staff and platform refresh sessions | `refresh_token_hash` and `previous_token_hash` (SHA-256 only), `rotated_at`, `credential_version`, `expires_at`, `revoked_at`, `revoke_reason`; staff sessions carry `society_id` |
+| `resident_sessions` (extended) | Resident refresh sessions | same rotation columns |
+| `app_error_events` | Server errors | `request_id`, `source`, `method`, `path`, `route`, `error_name`, scrubbed `message`, `society_id`; purged after 30 days |
+| `attachments` (existing) | Files | now also `entity_type` complaint (max 10 each) and notice (max 5 each), stored under `societies/{societyId}/complaints|notices/{id}/` |
+
+**Complaints** (`lib/services/complaints/complaints.ts`, routes under `/api/admin/complaints`):
+- Permissions:
+  - `complaints.view`: read.
+  - `complaints.create`: record a complaint for a flat or the common area, and edit its details.
+  - `complaints.assign`: assign or reassign, set priority and due date, manage categories.
+  - `complaints.resolve`: change status.
+  - Comments and files need any of create / assign / resolve.
+- Status flow (`hold`, `resolve` and `reopen` need a note):
+  - `start`: open → in_progress
+  - `hold`: open or in_progress → on_hold
+  - `resume`: on_hold → in_progress
+  - `resolve`: any active state → resolved
+  - `close`: resolved → closed
+  - `reopen`: resolved or closed → open
+- A closed complaint is frozen: no edits, comments, files or reassignment until reopened.
+- The assignee must be active staff of the same society holding `complaints.resolve`, or a system admin.
+- The assignee, the person who recorded the complaint and the flat (when residents may see complaints) are notified. Every action is audit-logged.
+- Residents (`/api/resident/complaints`) see their own flat's complaints only while the society setting `resident_complaints_visible` is on, with public comments and public history only: no internal notes, staff names, phone numbers or files. Residents cannot create complaints (outside the initial scope).
+
+**Notices** (`lib/services/notices/notices.ts`, `/api/admin/notices`, `/api/resident/notices`):
+- `notices.manage` writes, publishes, archives and attaches files; `notices.view` reads.
+- Life cycle: draft → published → archived. Only a never-published draft can be deleted, and the audience is fixed once published.
+- Publishing notifies every active staff member and the matching flats.
+- A resident sees published, unarchived, unexpired notices for everyone, or for owners / tenants when their flat has such an occupancy active today. Pinned notices come first.
+
+**Notifications** (`/api/admin/notifications`, `/api/resident/notifications`, `…/read`): each person lists and marks only their own. Staff notifications go only to active members of the society; flat notifications only to active portal accounts of flats in that society. A payment approval or rejection notifies the flat.
+
+**Security** (details in `docs/security-review.md`):
+- server-side sessions with refresh-token rotation and reuse detection
+- login throttling (5 per account, 50 per address, 15 minutes)
+- CSRF origin check in `proxy.ts`
+- security headers in `next.config.ts`
+- request ids on every response
+
+**Operations** (details in `docs/deployment.md`):
+- `GET /api/platform/monitoring`
+- `npm run maintenance` (daily purge)
+- `npm run check:integrity` (read-only ledger and tenant-link checks)
+- `scripts/load-test.ts`
+
+**Tests:**
+- `tests/milestone8.test.ts` (23 tests)
+- `scripts/verify-m8-routes.ts` (295 live HTTP checks: every route, every role, two societies, residents, CSRF, sessions, throttling, monitoring, and the permission gates of the new screens)
+- `scripts/load-test.ts` (26 checks with 40 simultaneous users)
+
+**Screens:**
+- `/admin/complaints`: list with status counts, filters, search and paging; record / edit; assign, priority and due date; status actions (a note is required to hold, resolve or reopen); comments with staff-only internal notes; files; history. A Categories tab (managed with complaints.assign).
+- `/admin/notices`: drafts, publish (with confirmation), edit (audience locked after publishing), archive, delete draft, files.
+- Notification bell in the admin top bar and the resident portal header (polls every 60 s while the tab is visible); a click opens the complaint or notice.
+- Resident portal tabs: Dues & payments, Notices, Complaints (the Complaints tab is hidden when the society turns resident complaint visibility off).
+
+**Deferred:**
+- email / SMS notifications
+- resident-created complaints
 

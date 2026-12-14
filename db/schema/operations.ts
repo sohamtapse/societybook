@@ -6,17 +6,40 @@ import {
   boolean,
   integer,
   timestamp,
+  date,
   index,
+  uniqueIndex,
   unique,
   foreignKey,
+  check,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { societies } from "./platform";
 import { flats } from "./society";
-import { users } from "./auth";
+import { users, flatPortalAccounts } from "./auth";
 
 // ============================================================
 // COMPLAINTS, NOTICES & DOCUMENTS MODULE
 // ============================================================
+
+export const complaintCategories = pgTable(
+  "complaint_categories",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 64 }).notNull(),
+    description: varchar("description", { length: 255 }),
+    isActive: boolean("is_active").notNull().default(true),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("complaint_categories_society_id_id_uq").on(table.societyId, table.id),
+    uniqueIndex("complaint_categories_society_name_uq").on(table.societyId, sql`lower(${table.name})`),
+  ]
+);
 
 export const complaints = pgTable(
   "complaints",
@@ -25,19 +48,32 @@ export const complaints = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "cascade" }),
+    /** 1, 2, 3... per society (complaints_society_number_uq). */
+    complaintNumber: integer("complaint_number"),
     flatId: uuid("flat_id"),
+    categoryId: uuid("category_id"),
+    /** Name of the category when the complaint was recorded. */
     category: varchar("category", { length: 64 }).notNull(),
     priority: varchar("priority", { length: 32 }).notNull().default("medium"), // low | medium | high | urgent
-    status: varchar("status", { length: 32 }).notNull().default("open"), // open | in_progress | resolved | closed
+    status: varchar("status", { length: 32 }).notNull().default("open"), // open | in_progress | on_hold | resolved | closed
     title: varchar("title", { length: 255 }).notNull(),
     description: text("description").notNull(),
+    reportedByName: varchar("reported_by_name", { length: 255 }),
+    reportedByPhone: varchar("reported_by_phone", { length: 32 }),
+    reportedVia: varchar("reported_via", { length: 32 }).notNull().default("staff"), // staff | phone | walk_in | email | whatsapp | letter | other
+    location: varchar("location", { length: 255 }),
+    dueDate: date("due_date"),
+    resolutionNotes: text("resolution_notes"),
     assignedToUserId: uuid("assigned_to_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    reopenCount: integer("reopen_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -48,7 +84,51 @@ export const complaints = pgTable(
       foreignColumns: [flats.societyId, flats.id],
       name: "complaints_flat_fk",
     }).onDelete("set null"),
+    foreignKey({
+      columns: [table.societyId, table.categoryId],
+      foreignColumns: [complaintCategories.societyId, complaintCategories.id],
+      name: "complaints_category_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("complaints_society_number_uq")
+      .on(table.societyId, table.complaintNumber)
+      .where(sql`${table.complaintNumber} IS NOT NULL`),
     index("complaints_society_status_idx").on(table.societyId, table.status),
+    index("complaints_society_flat_idx").on(table.societyId, table.flatId),
+    index("complaints_society_assignee_idx").on(table.societyId, table.assignedToUserId),
+    check("complaints_status_chk", sql`${table.status} IN ('open', 'in_progress', 'on_hold', 'resolved', 'closed')`),
+    check("complaints_priority_chk", sql`${table.priority} IN ('low', 'medium', 'high', 'urgent')`),
+    check(
+      "complaints_reported_via_chk",
+      sql`${table.reportedVia} IN ('staff', 'phone', 'walk_in', 'email', 'whatsapp', 'letter', 'other')`
+    ),
+  ]
+);
+
+/** Resolution history (append-only, guarded by trg_complaint_history_guard). */
+export const complaintEvents = pgTable(
+  "complaint_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    complaintId: uuid("complaint_id").notNull(),
+    event: varchar("event", { length: 32 }).notNull(),
+    fromStatus: varchar("from_status", { length: 32 }),
+    toStatus: varchar("to_status", { length: 32 }),
+    note: text("note"),
+    /** Internal events (assignment, priority) are never shown to residents. */
+    isInternal: boolean("is_internal").notNull().default(false),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.complaintId],
+      foreignColumns: [complaints.societyId, complaints.id],
+      name: "complaint_events_complaint_fk",
+    }).onDelete("cascade"),
+    index("complaint_events_complaint_idx").on(table.societyId, table.complaintId, table.createdAt),
   ]
 );
 
@@ -119,13 +199,81 @@ export const notices = pgTable(
     title: varchar("title", { length: 255 }).notNull(),
     body: text("body").notNull(),
     audience: varchar("audience", { length: 32 }).notNull().default("all"), // all | owners | tenants | staff
+    category: varchar("category", { length: 32 }).notNull().default("general"), // general | meeting | maintenance | event | emergency | financial
+    isPinned: boolean("is_pinned").notNull().default(false),
+    /** Hidden from residents after this date. */
+    expiresOn: date("expires_on"),
     isPublished: boolean("is_published").notNull().default(false),
     publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedByUserId: uuid("published_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("notices_society_id_id_uq").on(table.societyId, table.id),
+    index("notices_society_published_idx").on(table.societyId, table.isPublished),
+    check("notices_audience_chk", sql`${table.audience} IN ('all', 'owners', 'tenants', 'staff')`),
+    check(
+      "notices_category_chk",
+      sql`${table.category} IN ('general', 'meeting', 'maintenance', 'event', 'emergency', 'financial')`
+    ),
+    check("notices_published_chk", sql`NOT ${table.isPublished} OR ${table.publishedAt} IS NOT NULL`),
+  ]
+);
+
+/** In-app notifications for staff (per society) and resident portal accounts. */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    recipientType: varchar("recipient_type", { length: 16 }).notNull(), // staff | resident
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    portalAccountId: uuid("portal_account_id"),
+    type: varchar("type", { length: 64 }).notNull(),
+    title: varchar("title", { length: 255 }).notNull(),
+    body: text("body"),
+    entityType: varchar("entity_type", { length: 64 }),
+    entityId: uuid("entity_id"),
+    readAt: timestamp("read_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("notices_society_published_idx").on(table.societyId, table.isPublished)]
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.portalAccountId],
+      foreignColumns: [flatPortalAccounts.societyId, flatPortalAccounts.id],
+      name: "notifications_portal_account_fk",
+    }).onDelete("cascade"),
+    check(
+      "notifications_recipient_chk",
+      sql`(${table.recipientType} = 'staff' AND ${table.userId} IS NOT NULL AND ${table.portalAccountId} IS NULL) OR (${table.recipientType} = 'resident' AND ${table.portalAccountId} IS NOT NULL AND ${table.userId} IS NULL)`
+    ),
+  ]
+);
+
+/** Server errors captured for monitoring (no request bodies, tokens or passwords). */
+export const appErrorEvents = pgTable(
+  "app_error_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).defaultNow().notNull(),
+    requestId: varchar("request_id", { length: 64 }),
+    source: varchar("source", { length: 16 }).notNull(), // handled | route | render | action | proxy
+    method: varchar("method", { length: 16 }),
+    path: varchar("path", { length: 512 }),
+    route: varchar("route", { length: 255 }),
+    errorName: varchar("error_name", { length: 128 }),
+    message: varchar("message", { length: 1000 }),
+    digest: varchar("digest", { length: 64 }),
+    societyId: uuid("society_id").references(() => societies.id, { onDelete: "set null" }),
+  },
+  (table) => [index("app_error_events_time_idx").on(table.occurredAt)]
 );
 

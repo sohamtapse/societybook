@@ -1,3 +1,4 @@
+import { clientIp } from "@/lib/auth/throttle";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and, count } from "drizzle-orm";
@@ -98,7 +99,7 @@ export async function GET(request: NextRequest) {
 
 // 2. Upload & Process Bulk Flat & Owner List
 export async function POST(request: NextRequest) {
-  const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0] || "127.0.0.1";
+  const ipAddress = clientIp(request.headers);
 
   try {
     const staff = await requireSocietyStaff(undefined, "flats.create");

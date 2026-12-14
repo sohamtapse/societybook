@@ -2,6 +2,7 @@ import { ZodError } from "zod";
 import { AuthenticationError, AuthorizationError } from "@/lib/auth/context";
 import { MoneyError } from "./money";
 import { SecretsConfigError } from "@/lib/crypto/secrets";
+import { reportErrorLater } from "@/lib/observability";
 
 export class AccountingError extends Error {
   constructor(
@@ -45,7 +46,7 @@ export function accountingErrorResponse(error: unknown, label: string): Response
     );
   }
   if (error instanceof SecretsConfigError) {
-    console.error(`${label}: ${error.message}`);
+    reportErrorLater(error, { source: "handled", label });
     return Response.json({ error: error.message, code: "SECRETS_NOT_CONFIGURED" }, { status: 503 });
   }
   if (error instanceof MoneyError) {
@@ -72,7 +73,7 @@ export function accountingErrorResponse(error: unknown, label: string): Response
       );
     }
   }
-  console.error(`${label} error:`, error);
+  reportErrorLater(error, { source: "handled", label });
   return Response.json({ error: "Internal server error" }, { status: 500 });
 }
 

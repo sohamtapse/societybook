@@ -1,3 +1,4 @@
+import { clientIp } from "@/lib/auth/throttle";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, count, and } from "drizzle-orm";
@@ -71,7 +72,7 @@ export async function GET(_request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0] || "127.0.0.1";
+  const ipAddress = clientIp(request.headers);
 
   try {
     const staff = await requireSocietyStaff(undefined, "flats.create");

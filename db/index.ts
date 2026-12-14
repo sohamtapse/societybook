@@ -19,7 +19,11 @@ if (typeof WebSocket === "undefined") {
   neonConfig.webSocketConstructor = ws;
 }
 
-const pool = new Pool({ connectionString });
+// Connections per server process. Neon's pooled endpoint (PgBouncer) accepts thousands of client
+// connections, so a long-running server under heavy load can raise this (e.g. 20-30); serverless
+// instances keep the default. Throughput is roughly connections / database round-trip time.
+const poolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? "", 10);
+const pool = new Pool({ connectionString, max: poolMax > 0 && poolMax <= 100 ? poolMax : 10 });
 
 export const db = drizzle(pool, { schema });
 export type Database = typeof db;

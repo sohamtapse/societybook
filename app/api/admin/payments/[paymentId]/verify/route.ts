@@ -5,6 +5,7 @@ import { accountingErrorResponse } from "@/lib/accounting/errors";
 import { isoDate, moneyInput, uuid } from "@/lib/accounting/route-schemas";
 import { logSocietyAction } from "@/lib/audit";
 import { verifyPayment } from "@/lib/services/collections/payments";
+import { notifyFlats } from "@/lib/services/notifications/notifications";
 
 const allocationSchema = z
   .array(z.object({ demandId: uuid.nullable(), amount: moneyInput }))
@@ -27,6 +28,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const data = schema.parse(await request.json());
     const result = await verifyPayment({ ...data, societyId: staff.societyId, userId: staff.id, paymentId });
     await logSocietyAction({ societyId: staff.societyId, actorType: "staff", actorId: staff.id, action: data.decision === "approve" ? "payment.approved" : "payment.rejected", entityType: "payment", entityId: paymentId, metadata: { notes: data.notes ?? null, receipt: result.confirmation?.receipt.receiptNumber ?? null, amount: result.payment.amount } });
+    // After commit: tell the flat (in-app only; never fails the request).
+    const approved = data.decision === "approve";
+    await notifyFlats(staff.societyId, [result.payment.flatId], {
+      type: approved ? "payment.approved" : "payment.rejected",
+      title: approved
+        ? `Payment of ₹${result.payment.amount} confirmed${result.confirmation ? ` — receipt ${result.confirmation.receipt.receiptNumber}` : ""}`
+        : `Payment of ₹${result.payment.amount} was not accepted`,
+      body: approved ? null : data.notes?.trim() || "Please contact the society office.",
+      entityType: "payment",
+      entityId: paymentId,
+    });
     return Response.json({
       success: true,
       payment: result.payment,

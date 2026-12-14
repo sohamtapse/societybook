@@ -1,54 +1,44 @@
+import { connection } from "next/server";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { storage } from "@/lib/storage";
+import { reportError } from "@/lib/observability";
 
+/**
+ * Public liveness / readiness check for load balancers and uptime monitors.
+ * Returns only ok / degraded per dependency: error details go to the server log and
+ * app_error_events (platform admins see them at /api/platform/monitoring), never to the caller.
+ */
 export async function GET() {
-  const checks: {
-    postgres: { ok: boolean; result?: unknown; error?: string };
-    objectStorage: { ok: boolean; bucket: string; error?: string };
-  } = {
-    postgres: { ok: false },
-    objectStorage: { ok: false, bucket: process.env.STORAGE_BUCKET || "assets" },
-  };
+  await connection(); // always checked live, never prerendered
+  const started = Date.now();
+  let postgres = false;
+  let objectStorage = false;
 
   try {
-    const res = await db.execute(sql`SELECT 1 AS ok`);
-    checks.postgres = { ok: true, result: res.rows?.[0] ?? { ok: 1 } };
+    await db.execute(sql`SELECT 1`);
+    postgres = true;
   } catch (err) {
-    checks.postgres = {
-      ok: false,
-      error: err instanceof Error ? err.message : "Unknown Postgres error",
-    };
+    await reportError(err, { source: "handled", label: "GET /api/health (postgres)" });
   }
 
   try {
-    // Read-only reachability check: a HEAD on a key that never exists. It succeeds (returns false)
-    // when the bucket is reachable and the credentials work, and throws otherwise.
-    // Nothing is written, so health checks never leave files behind.
+    // Read-only reachability check: a HEAD on a key that never exists. Nothing is written.
     await storage.exists("_health/never-written");
-
-    checks.objectStorage = {
-      ok: true,
-      bucket: process.env.STORAGE_BUCKET || "assets",
-    };
+    objectStorage = true;
   } catch (err) {
-    checks.objectStorage = {
-      ok: false,
-      bucket: process.env.STORAGE_BUCKET || "assets",
-      error: err instanceof Error ? err.message : "Unknown Object Storage error",
-    };
+    await reportError(err, { source: "handled", label: "GET /api/health (object storage)" });
   }
 
-  const allOk = checks.postgres.ok && checks.objectStorage.ok;
-
+  const ok = postgres && objectStorage;
   return Response.json(
     {
-      status: allOk ? "ok" : "degraded",
+      status: ok ? "ok" : "degraded",
       service: "societybook",
-      branch: process.env.NEON_BRANCH || null,
-      checks,
+      checks: { postgres: { ok: postgres }, objectStorage: { ok: objectStorage } },
+      durationMs: Date.now() - started,
       timestamp: new Date().toISOString(),
     },
-    { status: allOk ? 200 : 500 }
+    { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } }
   );
 }

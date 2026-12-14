@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,8 @@ import {
   Home,
   IndianRupee,
   LogOut,
+  Megaphone,
+  MessageSquareWarning,
   Printer,
   RefreshCw,
   Wallet,
@@ -18,8 +20,11 @@ import { Button, Modal, Spinner } from "@/components/admin/accounting/ui";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
+  ApiError,
   MODE_LABEL,
   PayStateBadge,
+  call,
+  errMsg,
   PaymentStatusBadge,
   fmtDate,
   inr,
@@ -29,6 +34,9 @@ import {
   type PaymentRow,
 } from "@/components/collections/shared";
 import { PaySheet } from "./PaySheet";
+import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
+import { ResidentNotices } from "./ResidentNotices";
+import { ResidentComplaints, type ResidentComplaintRow } from "./ResidentComplaints";
 
 const LOGIN = "/resident-login";
 
@@ -54,6 +62,44 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
   const [openBill, setOpenBill] = useState<string | null>(null);
   const [showAllBills, setShowAllBills] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [view, setView] = useState<"home" | "notices" | "complaints">("home");
+  const [noticeId, setNoticeId] = useState<string | null>(null);
+  const [complaintId, setComplaintId] = useState<string | null>(null);
+  // The flat's complaints. The society may turn this off (NOT_ENABLED): then the tab is hidden.
+  const [complaints, setComplaints] = useState<{
+    enabled: boolean | null;
+    data?: { complaints: ResidentComplaintRow[] };
+    error: string | null;
+  }>({ enabled: null, error: null });
+  const [complaintsNonce, setComplaintsNonce] = useState(0);
+  useEffect(() => {
+    let off = false;
+    call<{ complaints: ResidentComplaintRow[] }>("/api/resident/complaints", { loginPath: LOGIN }).then(
+      (data) => !off && setComplaints({ enabled: true, data, error: null }),
+      (e) =>
+        !off &&
+        setComplaints((old) =>
+          e instanceof ApiError && e.code === "NOT_ENABLED" ? { enabled: false, error: null } : { ...old, enabled: true, error: errMsg(e) }
+        )
+    );
+    return () => {
+      off = true;
+    };
+  }, [complaintsNonce]);
+
+  function openNotification(n: NotificationItem) {
+    if (n.entityType === "notice" && n.entityId) {
+      setView("notices");
+      setNoticeId(n.entityId);
+    } else if (n.entityType === "complaint" && n.entityId && complaints.enabled !== false) {
+      setView("complaints");
+      setComplaintId(n.entityId);
+      setComplaintsNonce((x) => x + 1);
+    } else {
+      setView("home");
+      dues.reload();
+    }
+  }
 
   async function logout() {
     setSigningOut(true);
@@ -99,6 +145,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            <NotificationBell base="/api/resident/notifications" loginPath={LOGIN} onOpen={openNotification} />
             <ThemeToggle />
             <Button variant="ghost" onClick={logout} loading={signingOut} aria-label="Sign out">
               {!signingOut && <LogOut className="w-4 h-4" />}
@@ -109,6 +156,41 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
       </header>
 
       <main className="max-w-2xl mx-auto px-4 py-5 space-y-5">
+        <nav aria-label="Portal sections" className="grid grid-flow-col auto-cols-fr gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900">
+          {(
+            [
+              { id: "home", label: "Dues & payments", icon: Wallet },
+              { id: "notices", label: "Notices", icon: Megaphone },
+              ...(complaints.enabled !== false ? [{ id: "complaints", label: "Complaints", icon: MessageSquareWarning }] : []),
+            ] as Array<{ id: typeof view; label: string; icon: typeof Wallet }>
+          ).map((t) => {
+            const Icon = t.icon;
+            const on = view === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setView(t.id);
+                  if (t.id === "complaints") setComplaintsNonce((x) => x + 1);
+                }}
+                aria-current={on ? "page" : undefined}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  on ? "bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span className="truncate">{t.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {view === "notices" && <ResidentNotices loginPath={LOGIN} openId={noticeId} onOpen={setNoticeId} />}
+        {view === "complaints" && complaints.enabled !== false && (
+          <ResidentComplaints list={complaints} loginPath={LOGIN} openId={complaintId} onOpen={setComplaintId} />
+        )}
+
+        {view === "home" && (<>
         {!d ? (
           dues.error ? (
             <div className="p-6 rounded-2xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-sm text-red-700 dark:text-red-400 space-y-3 text-center">
@@ -292,6 +374,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
         <p className="text-[11px] text-zinc-400 text-center pt-2">
           Amounts are from your society&apos;s accounts. For any mismatch, contact the society office.
         </p>
+        </>)}
       </main>
 
       {paying && d?.summary && options.data && (

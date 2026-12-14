@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   Building2,
@@ -19,9 +19,12 @@ import {
   Wallet,
   FileBarChart,
   ClipboardCheck,
+  MessageSquareWarning,
+  Megaphone,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
+import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
 
 interface AdminShellProps {
   children: React.ReactNode;
@@ -43,6 +46,20 @@ export function AdminShell({ children }: AdminShellProps) {
   const mobileOpen = drawerPath === pathname;
   const setMobileOpen = (open: boolean) => setDrawerPath(open ? pathname : null);
   const toast = useToast();
+  const router = useRouter();
+
+  /** Opens what a notification is about (the complaint / notice opens via the URL hash). */
+  function openNotification(n: NotificationItem) {
+    const target =
+      n.entityType === "complaint" && n.entityId
+        ? { path: "/admin/complaints", hash: `complaint=${n.entityId}` }
+        : n.entityType === "notice" && n.entityId
+          ? { path: "/admin/notices", hash: `notice=${n.entityId}` }
+          : null;
+    if (!target) return;
+    if (pathname === target.path) window.location.hash = target.hash;
+    else router.push(`${target.path}#${target.hash}`);
+  }
 
   // Load current user context
   useEffect(() => {
@@ -113,6 +130,18 @@ export function AdminShell({ children }: AdminShellProps) {
       href: "/admin/staff",
       icon: Users,
       requiredAny: ["staff.manage", "staff.manage_roles"],
+    },
+    {
+      label: "Complaints",
+      href: "/admin/complaints",
+      icon: MessageSquareWarning,
+      requiredAny: ["complaints.view", "complaints.create", "complaints.assign", "complaints.resolve"],
+    },
+    {
+      label: "Notices",
+      href: "/admin/notices",
+      icon: Megaphone,
+      requiredAny: ["notices.view", "notices.manage"],
     },
     {
       label: "Society Settings",
@@ -335,22 +364,29 @@ export function AdminShell({ children }: AdminShellProps) {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Mobile Header Bar */}
-        <header className="h-16 px-4 md:hidden border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between bg-white dark:bg-zinc-950 sticky top-0 z-20">
+        {/* Top bar: menu + brand on mobile; the notification bell on every screen size (one instance only). */}
+        <header className="h-14 md:h-12 px-4 sm:px-6 lg:px-8 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between md:justify-end gap-2 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-xs sticky top-0 z-20">
           <button
             onClick={() => setMobileOpen(true)}
-            className="p-2 -ml-2 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer"
+            className="p-2 -ml-2 rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 cursor-pointer md:hidden"
             aria-label="Open navigation menu"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 md:hidden">
             <div className="w-6 h-6 rounded-md bg-emerald-600 flex items-center justify-center text-white text-xs font-bold">
               SB
             </div>
             <span className="text-xs font-semibold">SocietyBook</span>
           </div>
-          <ThemeToggle />
+          <div className="flex items-center gap-1">
+            {userInfo && (
+              <NotificationBell base="/api/admin/notifications" loginPath="/login" onOpen={openNotification} />
+            )}
+            <span className="md:hidden">
+              <ThemeToggle />
+            </span>
+          </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">

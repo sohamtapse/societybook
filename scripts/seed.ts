@@ -39,8 +39,12 @@ async function seed() {
     { code: "expenses.pay", module: "expenses", description: "Record payments to vendors against approved bills" },
     { code: "funds.view", module: "funds", description: "View society funds, balances and fund statements" },
     { code: "funds.manage", module: "funds", description: "Record and reverse fund contributions, utilizations and transfers" },
-    { code: "complaints.assign", module: "complaints", description: "Assign complaints to staff" },
-    { code: "complaints.resolve", module: "complaints", description: "Resolve complaints" },
+    { code: "complaints.view", module: "complaints", description: "View complaints, their comments, history and attachments" },
+    { code: "complaints.create", module: "complaints", description: "Record complaints on behalf of residents and edit their details" },
+    { code: "complaints.assign", module: "complaints", description: "Assign and reassign complaints, change priority and due date, manage complaint categories" },
+    { code: "complaints.resolve", module: "complaints", description: "Work on complaints: change status, resolve, close and reopen, add comments" },
+    { code: "notices.view", module: "notices", description: "View society notices, including drafts" },
+    { code: "notices.manage", module: "notices", description: "Create, edit, publish and archive society notices" },
     { code: "reports.export", module: "reports", description: "Export audit and statutory reports" },
     { code: "bank.reconcile", module: "bank", description: "Import bank statements, match transactions and prepare bank reconciliations" },
     { code: "bank.reconcile_approve", module: "bank", description: "Approve and reopen bank reconciliations" },
@@ -119,15 +123,19 @@ async function seed() {
     .onConflictDoNothing()
     .returning();
 
-  const superAdminEmail = "superadmin@societybook.internal";
+  // The super admin is created only with an explicit password (never a default written in code).
+  const superAdminEmail = (process.env.SUPERADMIN_EMAIL || "superadmin@societybook.internal").trim().toLowerCase();
+  const superAdminPassword = process.env.SUPERADMIN_PASSWORD ?? "";
   const [existingAdmin] = await db
     .select({ id: platformUsers.id })
     .from(platformUsers)
     .where(eq(platformUsers.email, superAdminEmail))
     .limit(1);
 
-  if (!existingAdmin) {
-    const pwdHash = await hashPassword("SuperAdmin@Secure2026!");
+  if (!existingAdmin && superAdminPassword.length < 12) {
+    console.log("! Platform Super Admin not created: set SUPERADMIN_PASSWORD (12+ characters) and run scripts/seed-superadmin.ts");
+  } else if (!existingAdmin) {
+    const pwdHash = await hashPassword(superAdminPassword);
     const [adminUser] = await db
       .insert(platformUsers)
       .values({

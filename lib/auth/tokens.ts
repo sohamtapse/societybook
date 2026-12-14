@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { env } from "@/lib/env";
 
@@ -11,6 +12,8 @@ export interface TokenUserPayload {
   flatId?: string; // Specific flat ID (for resident)
   credentialVersion: number;
   roles?: string[]; // Platform role code or Society role IDs
+  /** Refresh session (auth_sessions / resident_sessions) the token belongs to. */
+  sid?: string;
 }
 
 const ACCESS_SECRET = new TextEncoder().encode(env.JWT_ACCESS_SECRET);
@@ -32,6 +35,8 @@ export async function signAccessToken(payload: TokenUserPayload): Promise<string
 export async function signRefreshToken(payload: TokenUserPayload): Promise<string> {
   return new SignJWT({ ...payload })
     .setProtectedHeader({ alg: "HS256" })
+    // Unique per token: two refresh tokens issued in the same second must still differ (rotation).
+    .setJti(randomUUID())
     .setIssuedAt()
     .setExpirationTime(REFRESH_TOKEN_EXPIRY)
     .setIssuer("societybook")

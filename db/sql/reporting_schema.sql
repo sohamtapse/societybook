@@ -319,8 +319,12 @@ BEGIN
   END IF;
   IF OLD.removed_at IS NOT NULL THEN RAISE EXCEPTION 'ACCOUNTING: a removed match cannot change'; END IF;
   IF OLD.status = 'confirmed' AND NEW.status <> 'confirmed' THEN RAISE EXCEPTION 'ACCOUNTING: invalid match change'; END IF;
-  IF NEW.removed_at IS NOT NULL AND NEW.statement_transaction_id IS NOT NULL AND s.reconciliation_id IS NOT NULL THEN
-    RAISE EXCEPTION 'ACCOUNTING: this statement row is part of an approved bank reconciliation';
+  -- Nested IFs on purpose: PL/pgSQL does not reliably short-circuit AND, and "s" is only assigned
+  -- when the match has a statement row (opening items have none).
+  IF NEW.removed_at IS NOT NULL AND NEW.statement_transaction_id IS NOT NULL THEN
+    IF s.reconciliation_id IS NOT NULL THEN
+      RAISE EXCEPTION 'ACCOUNTING: this statement row is part of an approved bank reconciliation';
+    END IF;
   END IF;
   IF NEW.removed_at IS NOT NULL AND NEW.statement_transaction_id IS NULL AND EXISTS (
     SELECT 1 FROM bank_reconciliations r WHERE r.society_id = NEW.society_id

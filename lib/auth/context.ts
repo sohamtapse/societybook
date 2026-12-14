@@ -17,6 +17,7 @@ import {
   AccountType,
 } from "./tokens";
 import { ACCESS_COOKIE_NAME } from "./cookies";
+import { isSessionLive } from "./sessions";
 
 export interface AuthenticatedUser {
   id: string;
@@ -74,18 +75,28 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
   if (!payload) {
     throw new AuthenticationError("Missing or invalid authentication token");
   }
+  // The session behind the token must still be live: logout, a replayed refresh token or a
+  // password reset end it at once, not only when the 15-minute access token expires.
+  // The session check and the account lookups are independent, so they run in parallel (one
+  // database round trip instead of three or four on every request); the results are then checked
+  // in the same order as before, so the error a caller sees does not change.
+  const sessionLive = isSessionLive(payload);
 
   if (payload.accountType === "platform") {
-    const [pUser] = await db
-      .select({
-        id: platformUsers.id,
-        email: platformUsers.email,
-        status: platformUsers.status,
-        credentialVersion: platformUsers.credentialVersion,
-      })
-      .from(platformUsers)
-      .where(eq(platformUsers.id, payload.sub))
-      .limit(1);
+    const [live, [pUser]] = await Promise.all([
+      sessionLive,
+      db
+        .select({
+          id: platformUsers.id,
+          email: platformUsers.email,
+          status: platformUsers.status,
+          credentialVersion: platformUsers.credentialVersion,
+        })
+        .from(platformUsers)
+        .where(eq(platformUsers.id, payload.sub))
+        .limit(1),
+    ]);
+    if (!live) throw new AuthenticationError("Your session has ended. Please sign in again");
 
     if (!pUser || pUser.status !== "active") {
       throw new AuthenticationError("Platform account is inactive or not found");
@@ -105,19 +116,60 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
 
   if (payload.accountType === "staff") {
     if (!payload.societyId) {
+      if (!(await sessionLive)) throw new AuthenticationError("Your session has ended. Please sign in again");
       throw new AuthorizationError("Staff token must include a society context");
     }
+    const societyId = payload.societyId;
 
-    const [u] = await db
-      .select({
-        id: users.id,
-        email: users.email,
-        status: users.status,
-        credentialVersion: users.credentialVersion,
-      })
-      .from(users)
-      .where(eq(users.id, payload.sub))
-      .limit(1);
+    const [live, [u], [soc], activeRoles] = await Promise.all([
+      sessionLive,
+      db
+        .select({
+          id: users.id,
+          email: users.email,
+          status: users.status,
+          credentialVersion: users.credentialVersion,
+        })
+        .from(users)
+        .where(eq(users.id, payload.sub))
+        .limit(1),
+      db
+        .select({ id: societies.id, status: societies.status })
+        .from(societies)
+        .where(eq(societies.id, societyId))
+        .limit(1),
+      // Active society roles, permissions and admin status of this user in this society
+      db
+        .select({
+          permissionCode: permissions.code,
+          isSystemAdmin: societyRoles.isSystemAdmin,
+          roleName: societyRoles.name,
+        })
+        .from(userSocietyRoles)
+        .innerJoin(
+          societyRoles,
+          and(
+            eq(societyRoles.id, userSocietyRoles.roleId),
+            eq(societyRoles.societyId, userSocietyRoles.societyId)
+          )
+        )
+        .leftJoin(
+          rolePermissions,
+          and(
+            eq(rolePermissions.roleId, userSocietyRoles.roleId),
+            eq(rolePermissions.societyId, userSocietyRoles.societyId)
+          )
+        )
+        .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+        .where(
+          and(
+            eq(userSocietyRoles.userId, payload.sub),
+            eq(userSocietyRoles.societyId, societyId),
+            eq(userSocietyRoles.isActive, true)
+          )
+        ),
+    ]);
+    if (!live) throw new AuthenticationError("Your session has ended. Please sign in again");
 
     if (!u || u.status !== "active") {
       throw new AuthenticationError("User account is inactive or not found");
@@ -127,13 +179,6 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
       throw new AuthenticationError("Credentials have been revoked. Please re-login");
     }
 
-    // Verify society exists and is active
-    const [soc] = await db
-      .select({ id: societies.id, status: societies.status })
-      .from(societies)
-      .where(eq(societies.id, payload.societyId))
-      .limit(1);
-
     if (!soc || soc.status !== "active") {
       throw new AuthorizationError(
         soc?.status === "suspended"
@@ -141,37 +186,6 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
           : "Society is inactive or not found"
       );
     }
-
-    // Load active society roles, permissions, and admin status
-    const activeRoles = await db
-      .select({
-        permissionCode: permissions.code,
-        isSystemAdmin: societyRoles.isSystemAdmin,
-        roleName: societyRoles.name,
-      })
-      .from(userSocietyRoles)
-      .innerJoin(
-        societyRoles,
-        and(
-          eq(societyRoles.id, userSocietyRoles.roleId),
-          eq(societyRoles.societyId, userSocietyRoles.societyId)
-        )
-      )
-      .leftJoin(
-        rolePermissions,
-        and(
-          eq(rolePermissions.roleId, userSocietyRoles.roleId),
-          eq(rolePermissions.societyId, userSocietyRoles.societyId)
-        )
-      )
-      .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
-      .where(
-        and(
-          eq(userSocietyRoles.userId, u.id),
-          eq(userSocietyRoles.societyId, payload.societyId),
-          eq(userSocietyRoles.isActive, true)
-        )
-      );
 
     const isSystemAdmin = activeRoles.some((r) => r.isSystemAdmin);
     const roleNames = Array.from(
@@ -185,7 +199,7 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
       id: u.id,
       accountType: "staff",
       email: u.email,
-      societyId: payload.societyId,
+      societyId,
       credentialVersion: u.credentialVersion,
       permissions: userPerms,
       isSystemAdmin,
@@ -194,17 +208,25 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
   }
 
   if (payload.accountType === "resident") {
-    const [flatAccount] = await db
-      .select({
-        id: flatPortalAccounts.id,
-        societyId: flatPortalAccounts.societyId,
-        flatId: flatPortalAccounts.flatId,
-        status: flatPortalAccounts.status,
-        credentialVersion: flatPortalAccounts.credentialVersion,
-      })
-      .from(flatPortalAccounts)
-      .where(eq(flatPortalAccounts.id, payload.sub))
-      .limit(1);
+    // The account and its society's status in one query (the society comes from the account row,
+    // never from the token).
+    const [live, [flatAccount]] = await Promise.all([
+      sessionLive,
+      db
+        .select({
+          id: flatPortalAccounts.id,
+          societyId: flatPortalAccounts.societyId,
+          flatId: flatPortalAccounts.flatId,
+          status: flatPortalAccounts.status,
+          credentialVersion: flatPortalAccounts.credentialVersion,
+          societyStatus: societies.status,
+        })
+        .from(flatPortalAccounts)
+        .leftJoin(societies, eq(societies.id, flatPortalAccounts.societyId))
+        .where(eq(flatPortalAccounts.id, payload.sub))
+        .limit(1),
+    ]);
+    if (!live) throw new AuthenticationError("Your session has ended. Please sign in again");
 
     if (!flatAccount || flatAccount.status !== "active") {
       throw new AuthenticationError("Flat portal account is disabled or not found");
@@ -215,13 +237,7 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
     }
 
     // Verify resident's society is active
-    const [soc] = await db
-      .select({ id: societies.id, status: societies.status })
-      .from(societies)
-      .where(eq(societies.id, flatAccount.societyId))
-      .limit(1);
-
-    if (!soc || soc.status !== "active") {
+    if (flatAccount.societyStatus !== "active") {
       throw new AuthorizationError("Society portal is currently suspended");
     }
 
@@ -234,6 +250,7 @@ export async function requireAuth(): Promise<AuthenticatedUser> {
     };
   }
 
+  if (!(await sessionLive)) throw new AuthenticationError("Your session has ended. Please sign in again");
   throw new AuthenticationError("Unknown account type");
 }
 

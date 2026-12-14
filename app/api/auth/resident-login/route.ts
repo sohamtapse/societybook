@@ -2,16 +2,18 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import {
-  flatPortalAccounts,
-  flats,
-  societies,
-  residentSessions,
-  loginAttempts,
-} from "@/db/schema";
-import { verifyPassword, hashPassword } from "@/lib/auth/password";
-import { signAccessToken, signRefreshToken } from "@/lib/auth/tokens";
+import { flatPortalAccounts, flats, societies } from "@/db/schema";
+import { verifyPassword } from "@/lib/auth/password";
 import { setAuthCookies } from "@/lib/auth/cookies";
+import { startSession } from "@/lib/auth/sessions";
+import {
+  burnPasswordCheck,
+  checkLoginThrottle,
+  clientIp,
+  recordLoginAttempt,
+  throttledResponse,
+} from "@/lib/auth/throttle";
+import { reportError } from "@/lib/observability";
 
 const residentLoginSchema = z.object({
   username: z.string().min(3).max(128),
@@ -19,8 +21,8 @@ const residentLoginSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const ipAddress = request.headers.get("x-forwarded-for")?.split(",")[0] || "127.0.0.1";
-  const userAgent = request.headers.get("user-agent") || undefined;
+  const ipAddress = clientIp(request.headers);
+  const userAgent = request.headers.get("user-agent");
 
   try {
     const body = await request.json();
@@ -35,6 +37,15 @@ export async function POST(request: NextRequest) {
 
     const { username, password } = parsed.data;
     const normalizedUsername = username.trim().toUpperCase();
+    const fail = (failureReason: string) =>
+      recordLoginAttempt({ accountType: "resident", identifier: normalizedUsername, ip: ipAddress, succeeded: false, failureReason });
+
+    // Brute-force protection: checked before the password.
+    const throttle = await checkLoginThrottle("resident", normalizedUsername, ipAddress);
+    if (throttle.blocked) {
+      await fail("throttled");
+      return throttledResponse(throttle);
+    }
 
     // 1. Query flat portal account joined with flat and society
     const [record] = await db
@@ -58,101 +69,57 @@ export async function POST(request: NextRequest) {
       .limit(1);
 
     if (!record) {
-      await db.insert(loginAttempts).values({
-        accountType: "resident",
-        identifier: normalizedUsername,
-        ipAddress,
-        succeeded: false,
-        failureReason: "account_not_found",
-      });
+      await burnPasswordCheck(password);
+      await fail("account_not_found");
       return Response.json({ error: "Invalid username or password" }, { status: 401 });
     }
 
-    // 2. Check society status
+    // 2. Verify password with Argon2id (before revealing anything about the account)
+    const passwordValid = await verifyPassword(record.passwordHash, password);
+    if (!passwordValid) {
+      await fail("invalid_password");
+      return Response.json({ error: "Invalid username or password" }, { status: 401 });
+    }
+
+    // 3. Check society status
     if (record.societyStatus !== "active") {
-      await db.insert(loginAttempts).values({
-        accountType: "resident",
-        identifier: normalizedUsername,
-        ipAddress,
-        succeeded: false,
-        failureReason: "society_inactive",
-      });
+      await fail("society_inactive");
       return Response.json(
         { error: `Society is currently ${record.societyStatus}. Access disabled.` },
         { status: 403 }
       );
     }
 
-    // 3. Check portal account status
+    // 4. Check portal account status
     if (record.status !== "active") {
-      await db.insert(loginAttempts).values({
-        accountType: "resident",
-        identifier: normalizedUsername,
-        ipAddress,
-        succeeded: false,
-        failureReason: "account_disabled",
-      });
+      await fail("account_disabled");
       return Response.json(
         { error: "Resident portal account has been disabled by society admin" },
         { status: 403 }
       );
     }
 
-    // 4. Verify password with Argon2id
-    const passwordValid = await verifyPassword(record.passwordHash, password);
-    if (!passwordValid) {
-      await db.insert(loginAttempts).values({
+    // 5. Session (stored as a hash of the refresh token) and tokens carrying its id
+    const { accessToken, refreshToken } = await startSession(
+      {
+        sub: record.accountId,
         accountType: "resident",
-        identifier: normalizedUsername,
-        ipAddress,
-        succeeded: false,
-        failureReason: "invalid_password",
-      });
-      return Response.json({ error: "Invalid username or password" }, { status: 401 });
-    }
-
-    // 5. Generate dual JWT tokens with resident claims
-    const tokenPayload = {
-      sub: record.accountId,
-      accountType: "resident" as const,
-      societyId: record.societyId,
-      flatId: record.flatId,
-      credentialVersion: record.credentialVersion,
-    };
-
-    const accessToken = await signAccessToken(tokenPayload);
-    const refreshToken = await signRefreshToken(tokenPayload);
-
-    // 6. Record session in residentSessions
-    const hashedRefreshToken = await hashPassword(refreshToken);
-    const sessionExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    await db.transaction(async (tx) => {
-      await tx.insert(residentSessions).values({
         societyId: record.societyId,
-        flatPortalAccountId: record.accountId,
-        refreshTokenHash: hashedRefreshToken,
+        flatId: record.flatId,
         credentialVersion: record.credentialVersion,
-        expiresAt: sessionExpiresAt,
-        ipAddress,
-        userAgent,
-      });
+      },
+      { ipAddress, userAgent }
+    );
 
-      await tx
-        .update(flatPortalAccounts)
-        .set({ lastLoginAt: new Date() })
-        .where(eq(flatPortalAccounts.id, record.accountId));
-    });
+    await db
+      .update(flatPortalAccounts)
+      .set({ lastLoginAt: new Date() })
+      .where(eq(flatPortalAccounts.id, record.accountId));
 
-    // 7. Log successful attempt
-    await db.insert(loginAttempts).values({
-      accountType: "resident",
-      identifier: normalizedUsername,
-      ipAddress,
-      succeeded: true,
-    });
+    // 6. Log successful attempt
+    await recordLoginAttempt({ accountType: "resident", identifier: normalizedUsername, ip: ipAddress, succeeded: true });
 
-    // 8. Set HttpOnly secure cookies
+    // 7. Set HttpOnly secure cookies
     await setAuthCookies(accessToken, refreshToken);
 
     return Response.json({
@@ -165,7 +132,8 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (error) {
-    console.error("POST /api/auth/resident-login error:", error);
+    if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    await reportError(error, { source: "handled", label: "POST /api/auth/resident-login" });
     return Response.json({ error: "Internal server error" }, { status: 500 });
   }
 }

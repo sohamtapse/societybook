@@ -11,6 +11,8 @@ import {
   index,
   uniqueIndex,
   check,
+  unique,
+  foreignKey,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
@@ -150,6 +152,7 @@ export const subscriptions = pgTable(
   },
   (table) => [
     index("subscriptions_society_status_idx").on(table.societyId, table.status),
+    unique("subscriptions_society_id_id_uq").on(table.societyId, table.id),
   ]
 );
 
@@ -160,9 +163,8 @@ export const subscriptionInvoices = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "restrict" }),
-    subscriptionId: uuid("subscription_id")
-      .notNull()
-      .references(() => subscriptions.id, { onDelete: "restrict" }),
+    /** Same-society link: composite key (society_id, subscription_id), see the table config. */
+    subscriptionId: uuid("subscription_id").notNull(),
     invoiceNumber: varchar("invoice_number", { length: 64 }).notNull(),
     amountInr: numeric("amount_inr", { precision: 14, scale: 2 }).notNull(),
     taxInr: numeric("tax_inr", { precision: 14, scale: 2 }).notNull().default("0.00"),
@@ -175,6 +177,12 @@ export const subscriptionInvoices = pgTable(
   (table) => [
     uniqueIndex("subscription_invoices_number_uq").on(table.invoiceNumber),
     index("subscription_invoices_society_idx").on(table.societyId),
+    unique("subscription_invoices_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.subscriptionId],
+      foreignColumns: [subscriptions.societyId, subscriptions.id],
+      name: "subscription_invoices_subscription_fk",
+    }).onDelete("restrict"),
     check(
       "subscription_invoices_amounts_chk",
       sql`${table.amountInr} >= 0 AND ${table.taxInr} >= 0 AND ${table.totalInr} >= 0`
@@ -189,9 +197,8 @@ export const subscriptionPayments = pgTable(
     societyId: uuid("society_id")
       .notNull()
       .references(() => societies.id, { onDelete: "restrict" }),
-    invoiceId: uuid("invoice_id")
-      .notNull()
-      .references(() => subscriptionInvoices.id, { onDelete: "restrict" }),
+    /** Same-society link: composite key (society_id, invoice_id), see the table config. */
+    invoiceId: uuid("invoice_id").notNull(),
     gatewayName: varchar("gateway_name", { length: 64 }).notNull(),
     gatewayOrderId: varchar("gateway_order_id", { length: 128 }),
     gatewayPaymentId: varchar("gateway_payment_id", { length: 128 }),
@@ -204,6 +211,11 @@ export const subscriptionPayments = pgTable(
   (table) => [
     uniqueIndex("subscription_payments_idempotency_uq").on(table.idempotencyKey),
     index("subscription_payments_society_idx").on(table.societyId),
+    foreignKey({
+      columns: [table.societyId, table.invoiceId],
+      foreignColumns: [subscriptionInvoices.societyId, subscriptionInvoices.id],
+      name: "subscription_payments_invoice_fk",
+    }).onDelete("restrict"),
     check("subscription_payments_amount_chk", sql`${table.amountInr} > 0`),
   ]
 );
