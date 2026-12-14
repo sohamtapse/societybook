@@ -17,6 +17,9 @@ const generateSchema = z.object({
   interestRateAnnual: moneyInput.optional(),
   applyAdvances: z.boolean().optional(),
   notes: z.string().max(1000).optional(),
+  // "supplementary" = an extra bill for a month already billed (needs headIds and a reason, no interest).
+  billType: z.enum(["regular", "supplementary"]).optional(),
+  reason: z.string().max(500).optional(),
 });
 
 /** Dry run: shows exactly what "Generate" would bill, without writing anything. */

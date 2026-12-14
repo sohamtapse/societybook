@@ -205,10 +205,33 @@ DO $$ BEGIN
   END IF;
 END $$;
 
--- One live bill per flat per month (a cancelled bill can be re-issued).
-CREATE UNIQUE INDEX IF NOT EXISTS maintenance_demands_flat_month_uq
+-- Extra (supplementary) bills: one-off charges raised for a month that already has its regular
+-- bill (e.g. an electricity share or a repair). They always carry a reason and never carry interest.
+ALTER TABLE maintenance_billing_runs ADD COLUMN IF NOT EXISTS run_type varchar(16) NOT NULL DEFAULT 'regular';
+ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS demand_type varchar(16) NOT NULL DEFAULT 'regular';
+ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS extra_reason text;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_billing_runs_type_chk') THEN
+    ALTER TABLE maintenance_billing_runs ADD CONSTRAINT maintenance_billing_runs_type_chk
+      CHECK (run_type IN ('regular','supplementary'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_demands_type_chk') THEN
+    ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_type_chk
+      CHECK (demand_type IN ('regular','supplementary'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_demands_extra_chk') THEN
+    ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_extra_chk
+      CHECK (demand_type = 'regular'
+             OR (extra_reason IS NOT NULL AND length(btrim(extra_reason)) >= 3 AND interest_amount = 0));
+  END IF;
+END $$;
+
+-- One live REGULAR bill per flat per month (a cancelled bill can be re-issued). Extra bills are
+-- not limited by this rule.
+CREATE UNIQUE INDEX IF NOT EXISTS maintenance_demands_regular_month_uq
   ON maintenance_demands (society_id, flat_id, billing_year, billing_month)
-  WHERE status <> 'cancelled';
+  WHERE status <> 'cancelled' AND demand_type = 'regular';
+DROP INDEX IF EXISTS maintenance_demands_flat_month_uq;
 CREATE INDEX IF NOT EXISTS maintenance_demands_society_period_idx
   ON maintenance_demands (society_id, billing_year, billing_month);
 
@@ -367,6 +390,10 @@ BEGIN
      OR NEW.flat_id IS DISTINCT FROM OLD.flat_id
      OR NEW.demand_number IS DISTINCT FROM OLD.demand_number
      OR NEW.bill_date IS DISTINCT FROM OLD.bill_date
+     OR NEW.billing_year IS DISTINCT FROM OLD.billing_year
+     OR NEW.billing_month IS DISTINCT FROM OLD.billing_month
+     OR NEW.demand_type IS DISTINCT FROM OLD.demand_type
+     OR NEW.extra_reason IS DISTINCT FROM OLD.extra_reason
      OR (OLD.journal_entry_id IS NOT NULL AND NEW.journal_entry_id IS DISTINCT FROM OLD.journal_entry_id)
      OR (OLD.status = 'cancelled' AND NEW.status <> 'cancelled') THEN
     RAISE EXCEPTION 'ACCOUNTING: a posted demand is immutable (only cancellation is allowed)';

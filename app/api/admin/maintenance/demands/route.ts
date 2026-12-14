@@ -17,6 +17,9 @@ const generateSchema = z.object({
   interestRateAnnual: moneyInput.optional(),
   applyAdvances: z.boolean().optional(),
   notes: z.string().max(1000).optional(),
+  // "supplementary" = an extra bill for a month already billed (needs headIds and a reason, no interest).
+  billType: z.enum(["regular", "supplementary"]).optional(),
+  reason: z.string().max(500).optional(),
 });
 
 const listSchema = z.object({
@@ -46,7 +49,7 @@ export async function POST(request: NextRequest) {
     const idempotencyKey = request.headers.get("idempotency-key") ?? (typeof body?.idempotencyKey === "string" ? body.idempotencyKey : "");
     const result = await generateBills({ ...data, societyId: staff.societyId, userId: staff.id, idempotencyKey });
     if (!result.replay) {
-      await logSocietyAction({ societyId: staff.societyId, actorType: "staff", actorId: staff.id, action: "maintenance.bills_generated", entityType: "maintenance_billing_run", entityId: result.run.id, metadata: { month: data.billingMonth, year: data.billingYear, demands: result.run.demandCount, total: result.run.totalAmount, advancesApplied: result.advancesApplied } });
+      await logSocietyAction({ societyId: staff.societyId, actorType: "staff", actorId: staff.id, action: "maintenance.bills_generated", entityType: "maintenance_billing_run", entityId: result.run.id, metadata: { billType: data.billType ?? "regular", reason: data.reason ?? null, month: data.billingMonth, year: data.billingYear, demands: result.run.demandCount, total: result.run.totalAmount, advancesApplied: result.advancesApplied } });
     }
     return Response.json({ success: true, ...result }, { status: result.replay ? 200 : 201 });
   } catch (error) {

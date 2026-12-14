@@ -666,6 +666,91 @@ async function main() {
     })();
     check("over-allocation rejected at COMMIT", overAlloc);
 
+    // ------------------------------------------------------------ 17b. extra (supplementary) bills
+    console.log("\n[17b] Extra bills for a month already billed");
+    const pgErr = async (q: ReturnType<typeof sql>) => {
+      try {
+        await db.transaction(async (tx) => {
+          await tx.execute(q);
+        });
+        return "";
+      } catch (e) {
+        const out: string[] = [];
+        let cur: unknown = e;
+        for (let i = 0; i < 6 && cur; i++) {
+          const c = cur as { message?: string; code?: string; constraint?: string };
+          out.push(`${c.code ?? ""} ${c.constraint ?? ""} ${c.message ?? ""}`);
+          cur = (cur as { cause?: unknown }).cause;
+        }
+        return out.join(" | ");
+      }
+    };
+    const elec = await cA.post(`${M}/heads`, { code: "ELEC", name: "Electricity share", calculationMethod: "fixed_per_flat", defaultRate: "100" });
+    check("create the ELEC head", elec.status === 201, elec.body);
+    const elecId = elec.body.head.id;
+    const decExtra = { billingYear: 2026, billingMonth: 12, billDate: "2026-12-20", dueDate: "2026-12-31", billType: "supplementary", headIds: [elecId], reason: "Common-area electricity, December" };
+    let x = await cA.post(`${M}/demands/preview`, { ...decExtra, reason: "" });
+    check("extra bill without a reason -> 400 REASON_REQUIRED", x.status === 400 && x.body.code === "REASON_REQUIRED", x.body);
+    x = await cA.post(`${M}/demands/preview`, { ...decExtra, headIds: undefined });
+    check("extra bill without chosen heads -> 400 HEADS_REQUIRED", x.status === 400 && x.body.code === "HEADS_REQUIRED", x.body);
+    x = await cA.post(`${M}/demands/preview`, { ...decExtra, chargeInterest: true });
+    check("extra bill with interest -> 400 NO_INTEREST_ON_EXTRA", x.status === 400 && x.body.code === "NO_INTEREST_ON_EXTRA", x.body);
+    x = await cA.post(`${M}/demands/preview`, decExtra);
+    const xPlan = x.body.plan;
+    const xF1 = xPlan?.bills.find((b: Json) => b.flatId === f1.id);
+    check("preview: all 3 flats get the extra bill, none skipped", x.status === 200 && xPlan.bills.length === 3 && xPlan.skipped.length === 0 && xPlan.billType === "supplementary", x.body);
+    check("preview lists F1's existing December bill", xF1?.existingBills.includes(dDecF1.demandNumber) && xF1.items.length === 1 && xF1.total === "100.00" && xF1.interest === "0.00", xF1);
+    check("preview writes nothing", (await cA.get(`${M}/demands?billingYear=2026&billingMonth=12`)).body.demands.length === decDemands.length);
+    check("viewer cannot generate an extra bill -> 403", (await cViewer.post(`${M}/demands`, decExtra, { "Idempotency-Key": `x-viewer-${stamp}` })).status === 403);
+    x = await cB.post(`${M}/demands/preview`, decExtra);
+    check("society B cannot use A's head -> 422 (its own heads only)", x.status === 422 && ["INVALID_HEAD", "NO_HEADS"].includes(x.body.code), x.body);
+    x = await cB.post(`${M}/demands/preview`, { ...decExtra, headIds: undefined, flatIds: [f1.id] });
+    check("society B without heads -> 400 (nothing of A is billed)", x.status === 400, x.body);
+    const xKey = `extra-dec-${stamp}`;
+    const xGen = await cA.post(`${M}/demands`, decExtra, { "Idempotency-Key": xKey });
+    check("generate extra -> 201, 3 bills, 300.00, run type supplementary", xGen.status === 201 && xGen.body.run.demandCount === 3 && xGen.body.run.totalAmount === "300.00" && xGen.body.run.runType === "supplementary", xGen.body);
+    const xReplay = await cA.post(`${M}/demands`, decExtra, { "Idempotency-Key": xKey });
+    check("same key again -> 200 replay, nothing new", xReplay.status === 200 && xReplay.body.replay === true && xReplay.body.run.id === xGen.body.run.id, xReplay.body);
+    x = await cA.post(`${M}/demands`, { billingYear: 2026, billingMonth: 12, billDate: "2026-12-20", dueDate: "2026-12-31" }, { "Idempotency-Key": xKey });
+    check("same key for a regular run -> 409 IDEMPOTENCY_CONFLICT", x.status === 409 && x.body.code === "IDEMPOTENCY_CONFLICT", x.body);
+    const decAll: Json[] = (await cA.get(`${M}/demands?billingYear=2026&billingMonth=12`)).body.demands;
+    const f1Dec = decAll.filter((d) => d.flatId === f1.id && d.status === "posted");
+    const xBillF1 = f1Dec.find((d) => d.billType === "supplementary");
+    check("F1 now has its regular and its extra December bill", f1Dec.length === 2 && f1Dec.some((d) => d.billType === "regular") && !!xBillF1, f1Dec);
+    check("the extra bill carries its reason, no interest, its own number", xBillF1?.extraReason === decExtra.reason && xBillF1.interestAmount === "0.00" && xBillF1.demandNumber !== dDecF1.demandNumber, xBillF1);
+    x = await cA.post(`${M}/demands`, { billingYear: 2026, billingMonth: 12, billDate: "2026-12-20", dueDate: "2026-12-31", flatIds: [f1.id] }, { "Idempotency-Key": `reg-again-${stamp}` });
+    check("a second REGULAR December bill for F1 is still refused", x.status === 422 && x.body.code === "NOTHING_TO_BILL", x.body);
+    x = await cA.post(`${M}/demands`, { billingYear: 2026, billingMonth: 12, billDate: "2026-12-20", dueDate: "2026-12-31", flatIds: [f3.id], headIds: [h1.body.head.id] }, { "Idempotency-Key": `reg-f3-${stamp}` });
+    check("an extra bill does not block the month's regular bill (F3)", x.status === 201 && x.body.run.demandCount === 1 && x.body.run.runType === "regular", x.body);
+    const rDues = await r1.get("/api/resident/dues");
+    const rx = rDues.body.demands?.find((d: Json) => d.id === xBillF1?.id);
+    check("resident sees the extra bill with its reason", rDues.status === 200 && rx?.billType === "supplementary" && rx.extraReason === decExtra.reason, rx ?? rDues.body);
+    check("resident of F2 does not see F1's extra bill", !(await r2.get("/api/resident/dues")).body.demands?.some((d: Json) => d.id === xBillF1?.id));
+    check("B's resident sees none of A's bills", !JSON.stringify((await rB.get("/api/resident/dues")).body).includes(xBillF1?.id ?? "none"));
+    const xBillF2 = decAll.find((d) => d.flatId === f2.id && d.billType === "supplementary")!;
+    const xCancel = await cA.post(`${M}/demands/${xBillF2.id}/cancel`, { reason: "Charged by mistake", cancelDate: "2026-12-20" });
+    check("an extra bill can be cancelled like any bill", xCancel.status === 200 && xCancel.body.demand.status === "cancelled", xCancel.body);
+    let err = await pgErr(sql`UPDATE maintenance_demands SET demand_type = 'regular' WHERE id = ${xBillF1!.id}`);
+    check("DB: a bill's type cannot be changed after posting", err.includes("ACCOUNTING:"), err);
+    err = await pgErr(sql`UPDATE maintenance_demands SET extra_reason = 'changed' WHERE id = ${xBillF1!.id}`);
+    check("DB: an extra bill's reason cannot be changed", err.includes("ACCOUNTING:"), err);
+    err = await pgErr(sql`UPDATE maintenance_demands SET billing_month = 1, billing_year = 2027 WHERE id = ${xBillF1!.id}`);
+    check("DB: a bill's month cannot be changed", err.includes("ACCOUNTING:"), err);
+    const copy = (type: string, reason: string | null, interest = "0") => sql`
+      INSERT INTO maintenance_demands (society_id, flat_id, financial_year_id, demand_number, billing_month, billing_year, bill_date, due_date,
+        principal_amount, interest_amount, total_amount, status, demand_type, extra_reason)
+      SELECT society_id, flat_id, financial_year_id, demand_number || '-T', billing_month, billing_year, bill_date, due_date,
+        principal_amount, ${interest}::numeric, principal_amount + ${interest}::numeric, 'posted', ${type}, ${reason}
+      FROM maintenance_demands WHERE id = ${dDecF1.id}`;
+    err = await pgErr(copy("regular", null));
+    check("DB: a second live regular bill for the same flat and month is refused", err.includes("maintenance_demands_regular_month_uq"), err);
+    err = await pgErr(copy("supplementary", null));
+    check("DB: an extra bill without a reason is refused", err.includes("maintenance_demands_extra_chk"), err);
+    err = await pgErr(copy("supplementary", "Some reason", "5"));
+    check("DB: an extra bill with interest is refused", err.includes("maintenance_demands_extra_chk"), err);
+    err = await pgErr(copy("other", "Some reason"));
+    check("DB: unknown bill type is refused", err.includes("maintenance_demands_type_chk"), err);
+
     // ------------------------------------------------------------ 18. invariants
     console.log("\n[18] Ledger invariants");
     const tbEnd = await cA.get(`${A}/trial-balance?asOf=2027-03-31`);

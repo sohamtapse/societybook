@@ -303,7 +303,13 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
                       className={`w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-zinc-50 dark:hover:bg-zinc-900 cursor-pointer ${b.payState === "cancelled" ? "opacity-60" : ""}`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold">{b.periodLabel}</div>
+                        <div className="text-sm font-semibold">
+                          {b.periodLabel}
+                          {b.billType === "supplementary" && <span className="ml-1.5 text-[10px] font-semibold text-violet-700 dark:text-violet-400">Extra bill</span>}
+                        </div>
+                        {b.billType === "supplementary" && b.extraReason && (
+                          <div className="text-[11px] text-zinc-600 dark:text-zinc-400 truncate">{b.extraReason}</div>
+                        )}
                         <div className="text-[11px] text-zinc-500">
                           {b.demandNumber} · due {fmtDate(b.dueDate)}
                         </div>
@@ -401,7 +407,11 @@ interface BillDetail {
 function BillModal({ demandId, onClose }: { demandId: string; onClose: () => void }) {
   const { data, error } = useLoad<BillDetail>(`/api/resident/demands/${demandId}`, LOGIN);
   return (
-    <Modal title={data ? `${data.demand.periodLabel} bill` : "Bill"} icon={<FileText className="w-4 h-4" />} onClose={onClose}>
+    <Modal
+      title={data ? `${data.demand.periodLabel} ${data.demand.billType === "supplementary" ? "extra bill" : "bill"}` : "Bill"}
+      icon={<FileText className="w-4 h-4" />}
+      onClose={onClose}
+    >
       {!data ? (
         error ? <p className="text-xs text-red-600">{error}</p> : <Spinner />
       ) : (
@@ -412,6 +422,11 @@ function BillModal({ demandId, onClose }: { demandId: string; onClose: () => voi
             </span>
             <PayStateBadge state={data.demand.payState} overdue={data.demand.overdue} />
           </div>
+          {data.demand.billType === "supplementary" && data.demand.extraReason && (
+            <div className="p-2.5 rounded-xl text-xs bg-violet-50 dark:bg-violet-950/30 text-violet-800 dark:text-violet-300">
+              Extra bill: {data.demand.extraReason}
+            </div>
+          )}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800">
             {data.items.map((it) => (
               <div key={it.id} className="flex justify-between px-3 py-2 text-xs">

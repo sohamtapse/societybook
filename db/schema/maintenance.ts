@@ -84,6 +84,8 @@ export const maintenanceBillingRuns = pgTable(
     demandCount: integer("demand_count").notNull().default(0),
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull().default("0"),
     idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
+    // regular = the month's bill; supplementary = an extra bill for a month already billed.
+    runType: varchar("run_type", { length: 16 }).notNull().default("regular"),
     notes: text("notes"),
     createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -98,6 +100,7 @@ export const maintenanceBillingRuns = pgTable(
     uniqueIndex("maintenance_billing_runs_idem_uq").on(table.societyId, table.idempotencyKey),
     check("maintenance_billing_runs_month_chk", sql`${table.billingMonth} BETWEEN 1 AND 12`),
     check("maintenance_billing_runs_dates_chk", sql`${table.dueDate} >= ${table.billDate}`),
+    check("maintenance_billing_runs_type_chk", sql`${table.runType} IN ('regular','supplementary')`),
   ]
 );
 
@@ -122,6 +125,9 @@ export const maintenanceDemands = pgTable(
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
     // posted | cancelled. Paid / partially paid is DERIVED from active allocations, never stored.
     status: varchar("status", { length: 32 }).notNull().default("posted"),
+    // regular (one per flat per month) | supplementary (extra bill; needs a reason, never interest).
+    demandType: varchar("demand_type", { length: 16 }).notNull().default("regular"),
+    extraReason: text("extra_reason"),
     billingRunId: uuid("billing_run_id"),
     journalEntryId: uuid("journal_entry_id"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -145,9 +151,14 @@ export const maintenanceDemands = pgTable(
       foreignColumns: [journalEntries.societyId, journalEntries.id],
       name: "maintenance_demands_cancel_journal_fk",
     }).onDelete("restrict"),
-    uniqueIndex("maintenance_demands_flat_month_uq")
+    uniqueIndex("maintenance_demands_regular_month_uq")
       .on(table.societyId, table.flatId, table.billingYear, table.billingMonth)
-      .where(sql`${table.status} <> 'cancelled'`),
+      .where(sql`${table.status} <> 'cancelled' AND ${table.demandType} = 'regular'`),
+    check("maintenance_demands_type_chk", sql`${table.demandType} IN ('regular','supplementary')`),
+    check(
+      "maintenance_demands_extra_chk",
+      sql`${table.demandType} = 'regular' OR (${table.extraReason} IS NOT NULL AND length(btrim(${table.extraReason})) >= 3 AND ${table.interestAmount} = 0)`
+    ),
     index("maintenance_demands_society_period_idx").on(table.societyId, table.billingYear, table.billingMonth),
     check("maintenance_demands_status_chk", sql`${table.status} IN ('posted','cancelled')`),
     check("maintenance_demands_total_chk", sql`${table.totalAmount} = ${table.principalAmount} + ${table.interestAmount}`),

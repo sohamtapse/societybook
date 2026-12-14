@@ -216,7 +216,17 @@ export interface GenerateInput {
   applyAdvances?: boolean;
   notes?: string | null;
   idempotencyKey: string;
+  /**
+   * regular (default): the month's bill, one per flat per month.
+   * supplementary: an extra bill for a month that may already be billed (one-off charges). It needs
+   * the heads chosen explicitly and a reason, and never carries interest.
+   */
+  billType?: BillType;
+  /** Required for supplementary bills (3–500 characters); shown on the bill. */
+  reason?: string | null;
 }
+
+export type BillType = "regular" | "supplementary";
 
 export interface PlannedBill {
   flatId: string;
@@ -226,9 +236,13 @@ export interface PlannedBill {
   overduePrincipal: string;
   interest: string;
   total: string;
+  /** Live bills this flat already has for the month (numbers), e.g. its regular bill. */
+  existingBills: string[];
 }
 
 export interface BillingPlan {
+  billType: BillType;
+  reason: string | null;
   billingYear: number;
   billingMonth: number;
   periodLabel: string;
@@ -256,8 +270,29 @@ function validateGenerateDates(i: Pick<GenerateInput, "billingYear" | "billingMo
 }
 
 /** Pure computation of what a run would bill. Used for the preview and (inside the lock) for posting. */
+/** Checks the extra-bill rules; returns the bill type and the trimmed reason. */
+function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "headIds" | "chargeInterest">) {
+  const billType: BillType = input.billType ?? "regular";
+  if (billType !== "regular" && billType !== "supplementary") {
+    throw new AccountingError("billType must be regular or supplementary", "INVALID_BILL_TYPE", 400);
+  }
+  if (billType === "regular") return { billType, reason: null };
+  const reason = input.reason?.trim() ?? "";
+  if (reason.length < 3 || reason.length > 500) {
+    throw new AccountingError("An extra bill needs a reason (3–500 characters); it is shown on the bill", "REASON_REQUIRED", 400);
+  }
+  if (!input.headIds?.length) {
+    throw new AccountingError("Choose the charge heads for the extra bill", "HEADS_REQUIRED", 400);
+  }
+  if (input.chargeInterest) {
+    throw new AccountingError("Interest is charged on regular monthly bills only, not on extra bills", "NO_INTEREST_ON_EXTRA", 400);
+  }
+  return { billType, reason };
+}
+
 export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idempotencyKey" | "userId">): Promise<BillingPlan> {
   validateGenerateDates(input);
+  const { billType, reason } = validateBillType(input);
   const { societyId } = input;
 
   const headWhere: SQL[] = [eq(maintenanceHeads.societyId, societyId), eq(maintenanceHeads.isActive, true)];
@@ -281,7 +316,7 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   if (!flats.length) throw new AccountingError("This society has no flats to bill", "NO_FLATS", 422);
 
   const already = await conn
-    .select({ flatId: maintenanceDemands.flatId, number: maintenanceDemands.demandNumber })
+    .select({ flatId: maintenanceDemands.flatId, number: maintenanceDemands.demandNumber, type: maintenanceDemands.demandType })
     .from(maintenanceDemands)
     .where(
       and(
@@ -291,7 +326,11 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
         sql`${maintenanceDemands.status} <> 'cancelled'`
       )
     );
-  const billedMap = new Map(already.map((a) => [a.flatId, a.number]));
+  // A regular bill is skipped when the flat already has its regular bill for the month; extra bills
+  // never block it. An extra bill is allowed either way (the preview lists the existing bills).
+  const regularBilled = new Map(already.filter((a) => a.type === "regular").map((a) => [a.flatId, a.number]));
+  const existingByFlat = new Map<string, string[]>();
+  for (const a of already) existingByFlat.set(a.flatId, [...(existingByFlat.get(a.flatId) ?? []), a.number]);
 
   let rate = ZERO;
   if (input.chargeInterest) {
@@ -331,7 +370,7 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   let tp = ZERO;
   let ti = ZERO;
   for (const f of flats) {
-    const existing = billedMap.get(f.id);
+    const existing = billType === "regular" ? regularBilled.get(f.id) : undefined;
     if (existing) {
       skipped.push({ flatId: f.id, flatLabel: f.label, reason: `Already billed for this month (${existing})` });
       continue;
@@ -377,9 +416,12 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
       overduePrincipal: fmt(overdue.gt(0) ? overdue : ZERO),
       interest: fmt(interest),
       total: fmt(principal.plus(interest)),
+      existingBills: (existingByFlat.get(f.id) ?? []).sort(),
     });
   }
   return {
+    billType,
+    reason,
     billingYear: input.billingYear,
     billingMonth: input.billingMonth,
     periodLabel: monthLabel(input.billingYear, input.billingMonth),
@@ -396,6 +438,7 @@ export async function generateBills(input: GenerateInput) {
   const key = input.idempotencyKey?.trim();
   if (!key || key.length > 128) throw new AccountingError("idempotencyKey is required", "MISSING_IDEMPOTENCY", 400);
   validateGenerateDates(input);
+  const { billType, reason } = validateBillType(input);
   const { societyId } = input;
 
   return db.transaction(async (tx) => {
@@ -406,7 +449,7 @@ export async function generateBills(input: GenerateInput) {
       .where(and(eq(maintenanceBillingRuns.societyId, societyId), eq(maintenanceBillingRuns.idempotencyKey, key)))
       .limit(1);
     if (prior) {
-      if (prior.billingYear !== input.billingYear || prior.billingMonth !== input.billingMonth) {
+      if (prior.billingYear !== input.billingYear || prior.billingMonth !== input.billingMonth || prior.runType !== billType) {
         throw new AccountingError("idempotencyKey was already used for a different billing run", "IDEMPOTENCY_CONFLICT", 409);
       }
       return { run: prior, replay: true, skipped: [], advancesApplied: "0.00" };
@@ -442,7 +485,8 @@ export async function generateBills(input: GenerateInput) {
         demandCount: plan.bills.length,
         totalAmount: plan.totals.total,
         idempotencyKey: key,
-        notes: input.notes?.trim().slice(0, 1000) || null,
+        runType: billType,
+        notes: (billType === "supplementary" ? reason : input.notes?.trim().slice(0, 1000)) || null,
         createdByUserId: input.userId,
       })
       .returning();
@@ -458,7 +502,7 @@ export async function generateBills(input: GenerateInput) {
       const credits = new Map<string, { accountId: string; fundId: string | null; amount: Decimal }>();
       let interestTotal = ZERO;
       for (const b of chunk) {
-        const narration = `${b.demandNumber} · Flat ${b.flatLabel}`;
+        const narration = `${b.demandNumber} · Flat ${b.flatLabel}${billType === "supplementary" ? " · extra bill" : ""}`;
         lines.push({ accountId: acc.maintenance_receivable, debit: b.principal, flatId: b.flatId, narration });
         if (money(b.interest).gt(0)) {
           lines.push({ accountId: acc.interest_receivable, debit: b.interest, flatId: b.flatId, narration: `${narration} · interest` });
@@ -472,7 +516,12 @@ export async function generateBills(input: GenerateInput) {
         }
       }
       for (const c of credits.values()) {
-        lines.push({ accountId: c.accountId, credit: fmt(c.amount), fundId: c.fundId, narration: `Maintenance ${plan.periodLabel}` });
+        lines.push({
+          accountId: c.accountId,
+          credit: fmt(c.amount),
+          fundId: c.fundId,
+          narration: billType === "supplementary" ? `Extra bill ${plan.periodLabel}: ${reason}`.slice(0, 500) : `Maintenance ${plan.periodLabel}`,
+        });
       }
       if (interestTotal.gt(0)) {
         lines.push({ accountId: acc.interest_income, credit: fmt(interestTotal), narration: `Interest on overdue dues ${plan.periodLabel}` });
@@ -482,7 +531,8 @@ export async function generateBills(input: GenerateInput) {
           societyId,
           entryDate: input.billDate,
           description:
-            `Maintenance bills for ${plan.periodLabel}` + (chunks.length > 1 ? ` (part ${k + 1} of ${chunks.length})` : ""),
+            (billType === "supplementary" ? `Extra bills for ${plan.periodLabel}: ${reason}`.slice(0, 400) : `Maintenance bills for ${plan.periodLabel}`) +
+            (chunks.length > 1 ? ` (part ${k + 1} of ${chunks.length})` : ""),
           sourceType: "maintenance_demand",
           sourceId: run.id,
           idempotencyKey: `billing:${run.id}:${k + 1}`,
@@ -508,6 +558,8 @@ export async function generateBills(input: GenerateInput) {
             interestAmount: b.interest,
             totalAmount: b.total,
             status: "posted",
+            demandType: billType,
+            extraReason: reason,
             billingRunId: run.id,
             journalEntryId: entry.id,
             createdByUserId: input.userId,
@@ -585,6 +637,8 @@ interface DemandRow {
   billing_run_id: string | null;
   journal_entry_id: string | null;
   cancel_reason: string | null;
+  demand_type: BillType;
+  extra_reason: string | null;
   paid: string;
 }
 
@@ -615,6 +669,8 @@ function decorate(r: DemandRow, labels: Map<string, string>, today: string) {
     billingRunId: r.billing_run_id,
     journalEntryId: r.journal_entry_id,
     cancelReason: r.cancel_reason,
+    billType: r.demand_type,
+    extraReason: r.extra_reason,
   };
 }
 
@@ -635,6 +691,7 @@ export async function listDemands(params: {
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
            d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,
+           d.demand_type, d.extra_reason,
            COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0)::text AS paid
     FROM maintenance_demands d
     LEFT JOIN payment_allocations a ON a.society_id = d.society_id AND a.demand_id = d.id
@@ -697,6 +754,7 @@ async function listDemandsById(societyId: string, demandId: string) {
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
            d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,
+           d.demand_type, d.extra_reason,
            COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0)::text AS paid
     FROM maintenance_demands d
     LEFT JOIN payment_allocations a ON a.society_id = d.society_id AND a.demand_id = d.id

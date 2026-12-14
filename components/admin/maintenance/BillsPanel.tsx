@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Ban, FileStack, RefreshCw, X } from "lucide-react";
 import {
+  Badge,
   Button,
   Card,
   EmptyState,
@@ -194,7 +195,14 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
                     </button>
                   </td>
                   <td className={`${tdCls} whitespace-nowrap`}>{d.flatLabel}</td>
-                  <td className={`${tdCls} whitespace-nowrap`}>{d.periodLabel}</td>
+                  <td className={`${tdCls} whitespace-nowrap`}>
+                    {d.periodLabel}
+                    {d.billType === "supplementary" && (
+                      <span className="ml-1.5" title={d.extraReason ?? undefined}>
+                        <Badge tone="violet">Extra</Badge>
+                      </span>
+                    )}
+                  </td>
                   <td className={`${tdCls} whitespace-nowrap`}>{fmtDate(d.dueDate)}</td>
                   <td className={`${tdCls} ${numCls}`}>{inr(d.totalAmount)}</td>
                   <td className={`${tdCls} ${numCls}`}>{inr(d.paidAmount)}</td>
@@ -305,7 +313,16 @@ function BillDetailModal({
           <div className="grid sm:grid-cols-2 gap-x-6">
             <div>
               <KeyValue k="Flat" v={d.demand.flatLabel} />
-              <KeyValue k="Period" v={d.demand.periodLabel} />
+              <KeyValue
+                k="Period"
+                v={
+                  <span className="inline-flex items-center gap-1.5">
+                    {d.demand.periodLabel}
+                    {d.demand.billType === "supplementary" && <Badge tone="violet">Extra bill</Badge>}
+                  </span>
+                }
+              />
+              {d.demand.billType === "supplementary" && d.demand.extraReason && <KeyValue k="Reason" v={d.demand.extraReason} />}
               <KeyValue k="Bill date" v={fmtDate(d.demand.billDate)} />
               <KeyValue k="Due date" v={fmtDate(d.demand.dueDate)} />
             </div>

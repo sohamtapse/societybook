@@ -33,6 +33,9 @@ export interface Demand {
   billingRunId: string | null;
   journalEntryId: string | null;
   cancelReason: string | null;
+  /** regular = the month's bill; supplementary = an extra bill (with its reason). */
+  billType: "regular" | "supplementary";
+  extraReason: string | null;
 }
 
 export interface PaymentRow {

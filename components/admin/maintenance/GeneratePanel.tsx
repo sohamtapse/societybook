@@ -1,8 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { CheckCircle2, Eye, History, Sparkles } from "lucide-react";
+import { CheckCircle2, Eye, History, PlusCircle, Sparkles } from "lucide-react";
 import {
+  Badge,
   Button,
   Card,
   EmptyState,
@@ -28,7 +29,10 @@ interface Head {
   defaultRate: string;
   isActive: boolean;
 }
+type BillType = "regular" | "supplementary";
 interface Plan {
+  billType: BillType;
+  reason: string | null;
   periodLabel: string;
   billDate: string;
   dueDate: string;
@@ -41,6 +45,7 @@ interface Plan {
     overduePrincipal: string;
     interest: string;
     total: string;
+    existingBills: string[];
   }>;
   skipped: Array<{ flatId: string; flatLabel: string; reason: string }>;
   totals: { flats: number; principal: string; interest: string; total: string };
@@ -54,6 +59,7 @@ interface Run {
   demandCount: number;
   totalAmount: string;
   interestRateAnnual: string;
+  runType: BillType;
   notes: string | null;
   createdAt: string;
 }
@@ -92,6 +98,10 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
   const [rate, setRate] = useState(defaultInterestRate);
   const [applyAdvances, setApplyAdvances] = useState(true);
   const [notes, setNotes] = useState("");
+  // Extra (supplementary) bill: a one-off charge for a month that may already have its regular bill.
+  const [billType, setBillType] = useState<BillType>("regular");
+  const [reason, setReason] = useState("");
+  const extra = billType === "supplementary";
 
   // The preview is tied to the exact inputs it was made for (and owns the idempotency key used to post it).
   const [preview, setPreview] = useState<{ plan: Plan; sig: string; idemKey: string } | null>(null);
@@ -107,7 +117,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
   );
   const setHeadIds = (fn: (ids: string[]) => string[]) => setHeadSel(fn(headIds));
 
-  const inputsSig = JSON.stringify({ year, month, billDate, dueDate, headIds, allFlats, flatIds, chargeInterest, rate, applyAdvances, notes });
+  const inputsSig = JSON.stringify({ billType, reason, year, month, billDate, dueDate, headIds, allFlats, flatIds, chargeInterest, rate, applyAdvances, notes });
   // Any change to the inputs invalidates the preview.
   const plan = preview && preview.sig === inputsSig ? preview.plan : null;
   const filteredFlats = useMemo(() => {
@@ -116,6 +126,21 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
   }, [flats, flatQuery]);
 
   function body() {
+    if (extra) {
+      return {
+        billType: "supplementary" as const,
+        reason: reason.trim(),
+        billingYear: year,
+        billingMonth: month,
+        billDate,
+        dueDate,
+        // An extra bill always names its heads explicitly.
+        headIds,
+        ...(allFlats ? {} : { flatIds }),
+        chargeInterest: false,
+        applyAdvances,
+      };
+    }
     return {
       billingYear: year,
       billingMonth: month,
@@ -131,10 +156,21 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
     };
   }
 
+  function switchType(t: BillType) {
+    if (t === billType) return;
+    setBillType(t);
+    setPreview(null);
+    setError(null);
+    setResult(null);
+    // Extra bills start with no heads ticked so the charge is chosen on purpose; regular bills use all.
+    setHeadSel(t === "supplementary" ? [] : null);
+  }
+
   function validate(): string | null {
     if (!billDate || !dueDate) return "Choose the bill date and due date.";
     if (dueDate < billDate) return "Due date cannot be before the bill date.";
-    if (!headIds.length) return "Select at least one charge head.";
+    if (!headIds.length) return extra ? "Tick the charge(s) for the extra bill." : "Select at least one charge head.";
+    if (extra && reason.trim().length < 3) return "Write the reason for the extra bill (it is printed on the bill).";
     if (!allFlats && !flatIds.length) return "Select at least one flat, or choose All flats.";
     if (chargeInterest && !/^\d{1,3}(\.\d{1,2})?$/.test(rate.trim())) return "Interest rate should be a number like 18 or 21.5.";
     if (chargeInterest && Number(rate) > 100) return "Interest rate must be 0–100% per year.";
@@ -161,15 +197,24 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
   async function generate() {
     if (!plan || !preview) return;
     const idemKey = preview.idemKey;
+    const alreadyBilled = plan.bills.filter((b) => b.existingBills.length > 0).length;
     const ok = await askConfirm({
-      title: `Generate ${plan.totals.flats} bill${plan.totals.flats === 1 ? "" : "s"} for ${plan.periodLabel}?`,
+      title: `Generate ${plan.totals.flats} ${plan.billType === "supplementary" ? "extra " : ""}bill${plan.totals.flats === 1 ? "" : "s"} for ${plan.periodLabel}?`,
       message: (
-        <span>
-          Total <strong>{inr(plan.totals.total)}</strong> will be posted to the ledger. Bills cannot be edited afterwards — a
-          wrong bill has to be cancelled (with a correction entry) and generated again.
+        <span className="space-y-2 block">
+          <span className="block">
+            Total <strong>{inr(plan.totals.total)}</strong> will be posted to the ledger. Bills cannot be edited afterwards — a
+            wrong bill has to be cancelled (with a correction entry) and generated again.
+          </span>
+          {plan.billType === "supplementary" && alreadyBilled > 0 && (
+            <span className="block">
+              <strong>{alreadyBilled}</strong> of these flat{alreadyBilled === 1 ? " already has a bill" : "s already have bills"} for{" "}
+              {plan.periodLabel}; this is charged <strong>in addition</strong>.
+            </span>
+          )}
         </span>
       ),
-      confirmLabel: "Generate & post",
+      confirmLabel: plan.billType === "supplementary" ? "Generate extra bills" : "Generate & post",
     });
     if (!ok) return;
     setGenerating(true);
@@ -184,7 +229,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
       toast.success(
         r.replay
           ? "These bills were already generated (no duplicates were created)."
-          : `${r.run.demandCount} bills generated for ${MONTHS[r.run.billingMonth - 1]} ${r.run.billingYear}.`
+          : `${r.run.demandCount} ${r.run.runType === "supplementary" ? "extra " : ""}bills generated for ${MONTHS[r.run.billingMonth - 1]} ${r.run.billingYear}.`
       );
       runsLoad.reload();
     } catch (e) {
@@ -213,7 +258,8 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
             <div className="text-xs text-emerald-800 dark:text-emerald-300 space-y-1">
               <div className="font-semibold text-sm flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
-                {result.run.demandCount} bills · {inr(result.run.totalAmount)} · {MONTHS[result.run.billingMonth - 1]} {result.run.billingYear}
+                {result.run.demandCount} {result.run.runType === "supplementary" ? "extra " : ""}bills · {inr(result.run.totalAmount)} ·{" "}
+                {MONTHS[result.run.billingMonth - 1]} {result.run.billingYear}
               </div>
               {result.advancesApplied !== "0.00" && <div>Advances of {inr(result.advancesApplied)} were used against these bills.</div>}
               {result.skipped.length > 0 && <div>{result.skipped.length} flat(s) were skipped (see the preview reasons).</div>}
@@ -224,6 +270,40 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
       )}
 
       <Card className="p-5 space-y-4">
+        <div className="space-y-2">
+          <div role="radiogroup" aria-label="Kind of bill" className="inline-flex p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 gap-1">
+            {(
+              [
+                { id: "regular", label: "Regular monthly bills", icon: Sparkles },
+                { id: "supplementary", label: "Extra bill", icon: PlusCircle },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              const on = billType === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => switchType(t.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    on ? "bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-zinc-500">
+            {extra
+              ? "A one-off charge (e.g. an electricity share or a repair) for a month that may already have its regular bill. It is charged in addition, needs a reason that is printed on the bill, and carries no interest."
+              : "The month's bill for each flat. A flat gets one regular bill per month; for a one-off extra charge, use Extra bill."}
+          </p>
+        </div>
+
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Field label="Billing month">
             <select value={month} onChange={(e) => setMonth(Number(e.target.value))} className={inputCls}>
@@ -267,7 +347,9 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
 
         <div className="grid lg:grid-cols-2 gap-5">
           <div>
-            <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">Charge heads</div>
+            <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+              {extra ? "Charge(s) for the extra bill" : "Charge heads"}
+            </div>
             <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800">
               {activeHeads.map((h) => (
                 <label key={h.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer">
@@ -329,11 +411,13 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
 
         <div className="grid sm:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <label className="flex items-center gap-2 text-xs cursor-pointer">
-              <input type="checkbox" checked={chargeInterest} onChange={(e) => setChargeInterest(e.target.checked)} />
-              Charge interest on overdue dues
-            </label>
-            {chargeInterest && (
+            {!extra && (
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <input type="checkbox" checked={chargeInterest} onChange={(e) => setChargeInterest(e.target.checked)} />
+                Charge interest on overdue dues
+              </label>
+            )}
+            {!extra && chargeInterest && (
               <Field label="Interest rate (% per year)" hint="Simple interest for one month on unpaid principal of bills already past their due date.">
                 <input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className={`${inputCls} w-32`} />
               </Field>
@@ -343,16 +427,22 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
               Use flats&apos; advance balances against these bills
             </label>
           </div>
-          <Field label="Note (optional)">
-            <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={1000} className={inputCls} />
-          </Field>
+          {extra ? (
+            <Field label="Reason (printed on the bill)" hint="e.g. Electricity charges for common area, December">
+              <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} className={inputCls} />
+            </Field>
+          ) : (
+            <Field label="Note (optional)">
+              <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} maxLength={1000} className={inputCls} />
+            </Field>
+          )}
         </div>
 
         <ErrorBanner message={error} />
 
         <div className="flex justify-end">
           <Button onClick={runPreview} loading={previewing} variant={plan ? "secondary" : "primary"}>
-            <Eye className="w-3.5 h-3.5" /> {plan ? "Refresh preview" : "Preview bills"}
+            <Eye className="w-3.5 h-3.5" /> {plan ? "Refresh preview" : extra ? "Preview extra bills" : "Preview bills"}
           </Button>
         </div>
       </Card>
@@ -361,7 +451,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
         <Card className="p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold">Preview — {plan.periodLabel}</h3>
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                Preview — {plan.periodLabel}
+                {plan.billType === "supplementary" && <Badge tone="violet">Extra bill</Badge>}
+              </h3>
+              {plan.reason && <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Reason: {plan.reason}</p>}
               <p className="text-[11px] text-zinc-500">
                 Bill date {fmtDate(plan.billDate)} · due {fmtDate(plan.dueDate)}
                 {plan.interestRateAnnual !== "0.00" && ` · interest ${plan.interestRateAnnual}% p.a.`}
@@ -385,6 +479,15 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                   </li>
                 ))}
               </ul>
+              {!extra && plan.skipped.some((x) => x.reason.startsWith("Already billed")) && (
+                <div className="mt-2">
+                  To charge something more for {plan.periodLabel} (e.g. electricity), switch to{" "}
+                  <button type="button" onClick={() => switchType("supplementary")} className="font-semibold underline cursor-pointer">
+                    Extra bill
+                  </button>
+                  .
+                </div>
+              )}
             </div>
           )}
 
@@ -395,6 +498,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                   <tr>
                     <th className={thCls}>Flat</th>
                     <th className={thCls}>Charges</th>
+                    {plan.billType === "supplementary" && <th className={thCls}>Already billed this month</th>}
                     <th className={`${thCls} text-right`}>Overdue</th>
                     <th className={`${thCls} text-right`}>Interest</th>
                     <th className={`${thCls} text-right`}>Bill total</th>
@@ -405,6 +509,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                     <tr key={b.flatId}>
                       <td className={`${tdCls} font-semibold whitespace-nowrap`}>{b.flatLabel}</td>
                       <td className={`${tdCls} text-zinc-500`}>{b.items.map((i) => `${i.name} ${inr(i.amount)}`).join(" · ")}</td>
+                      {plan.billType === "supplementary" && (
+                        <td className={`${tdCls} text-zinc-500 whitespace-nowrap font-mono text-[11px]`}>
+                          {b.existingBills.length ? b.existingBills.join(", ") : "—"}
+                        </td>
+                      )}
                       <td className={`${tdCls} ${numCls}`}>{b.overduePrincipal === "0.00" ? "—" : inr(b.overduePrincipal)}</td>
                       <td className={`${tdCls} ${numCls}`}>{b.interest === "0.00" ? "—" : inr(b.interest)}</td>
                       <td className={`${tdCls} ${numCls} font-semibold`}>{inr(b.total)}</td>
@@ -417,7 +526,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
 
           <div className="flex justify-end">
             <Button onClick={generate} loading={generating} disabled={!plan.bills.length}>
-              <Sparkles className="w-3.5 h-3.5" /> Generate {plan.totals.flats} bill{plan.totals.flats === 1 ? "" : "s"}
+              <Sparkles className="w-3.5 h-3.5" /> {`Generate ${plan.totals.flats} ${plan.billType === "supplementary" ? "extra " : ""}bill${plan.totals.flats === 1 ? "" : "s"}`}
             </Button>
           </div>
         </Card>
@@ -443,7 +552,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
               {runs.slice(0, 12).map((r) => (
                 <tr key={r.id}>
                   <td className={tdCls}>
-                    {MONTHS[r.billingMonth - 1]} {r.billingYear}
+                    <div className="flex items-center gap-1.5">
+                      {MONTHS[r.billingMonth - 1]} {r.billingYear}
+                      {r.runType === "supplementary" && <Badge tone="violet">Extra</Badge>}
+                    </div>
+                    {r.runType === "supplementary" && r.notes && <div className="text-[10px] text-zinc-500 max-w-xs truncate">{r.notes}</div>}
                   </td>
                   <td className={tdCls}>{fmtDate(r.billDate)}</td>
                   <td className={tdCls}>{fmtDate(r.dueDate)}</td>
