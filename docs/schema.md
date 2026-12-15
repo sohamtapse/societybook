@@ -253,6 +253,13 @@ Monthly maintenance billing and resident-to-society payment verification workflo
 - XLSX keeps money as numeric cells formatted `#,##0.00`.
 - PDF is made with pdfmake (MIT) using the built-in Helvetica fonts, with network and file access blocked. It has page numbers and repeated table headers, and uses landscape for wide tables. Helvetica cannot print ₹, so amounts are labelled "Rs.".
 - Permissions: `accounting.view`. The balance sheet and income & expenditure need `accounting.view_balance_sheet`. Every file format also needs `reports.export`, and each export is audit-logged.
+- **Tally layout.** The balance sheet, income & expenditure and cash / bank book are two-sided ("T", Tally horizontal form): a `ReportSection` with `sides: [left, right]`, each with its own columns, rows and total.
+  - Balance sheet: Liabilities & Funds | Assets. The Income & Expenditure account (brought forward plus the year) is on the liabilities side. If the books do not balance, a "Difference in books" line goes on the short side so both totals agree, and the warning note stays.
+  - Income & expenditure: Expenditure | Income. The surplus is the balancing line on the expenditure side; a deficit goes on the income side.
+  - Cash / bank book: Receipts ("To …", starting with the opening balance) | Payments ("By …", ending with the closing balance). An overdrawn balance moves to the other side.
+  - Screen, PDF and Excel draw the two sides next to each other, with the totals on one line. CSV lists the left side, then the right.
+  - Every other report keeps its columns but uses the same look: group headings, indented ledgers, subtotal and total rules. The trial balance is grouped as Capital, Funds & Reserves / Liabilities / Assets / Income / Expenditure, with a subtotal on each group heading.
+- **Zero ledgers.** The balance sheet, income & expenditure and trial balance reports list every active postable ledger of the chart, with 0.00 when unused (`includeZero` on `balanceSheet`, `incomeAndExpenditure` and `trialBalance`). Without the flag, as in the accounting screen's trial balance and the year-end checks, ledgers with no balance and no movement are still left out.
 
 **Bank reconciliation** (`lib/services/bank/*`, routes under `/api/admin/bank-reconciliation`):
 1. *Import* a CSV / XLSX / XLS statement (≤ 5 MB, ≤ 5,000 rows); `preview=1` only parses and checks it.

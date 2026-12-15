@@ -52,10 +52,18 @@ export interface DocRow {
   style?: "heading" | "total" | "muted";
   indent?: number;
 }
+/** One side of a two-sided (Tally horizontal) statement. */
+export interface DocSide {
+  columns: DocColumn[];
+  rows: DocRow[];
+  total: DocRow;
+}
 export interface DocSection {
   title?: string;
   columns: DocColumn[];
   rows: DocRow[];
+  /** Two-sided layout: left | right, totals on one line (columns/rows are then empty). */
+  sides?: [DocSide, DocSide];
 }
 export interface ReportDoc {
   title: string;

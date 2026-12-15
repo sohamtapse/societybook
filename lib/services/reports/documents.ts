@@ -2,7 +2,9 @@ import { z } from "zod";
 import { isoDate, uuid } from "@/lib/accounting/route-schemas";
 import { trialBalance } from "@/lib/services/accounting/reports";
 import { computeReconciliation, type ReconciliationStatement } from "@/lib/services/bank/reconcile";
-import { formatDate, type ReportDocument, type ReportRow, type ReportSection } from "./export";
+import { fmt, money, ZERO } from "@/lib/accounting/money";
+import type { AccountType } from "@/lib/accounting/coa-template";
+import { formatDate, type ReportColumn, type ReportDocument, type ReportRow, type ReportSection } from "./export";
 import { observationsReport } from "@/lib/services/audit/audits";
 import { fundSchedule } from "@/lib/services/closing/fund-schedule";
 import { CLOSING_VIEW } from "@/lib/services/closing/permissions";
@@ -27,13 +29,19 @@ type Body = Omit<ReportDocument, "society" | "generatedAt" | "generatedBy">;
 const range = (p: { from: string; to: string }) => `${formatDate(p.from)} to ${formatDate(p.to)}`;
 const asOfText = (d: string) => `As on ${formatDate(d)}`;
 
-function statementRows(rows: StatementRow[], keys: string[]): ReportRow[] {
+/** Tally-style statement rows: group names as headings (with their subtotal), ledgers indented under them. */
+function tallyRows(rows: StatementRow[], keys: string[]): ReportRow[] {
   return rows.map((r) => ({
-    cells: { name: `${r.code}  ${r.name}`, ...Object.fromEntries(keys.map((k, i) => [k, r.amounts[i]])) },
+    cells: { name: r.name, ...Object.fromEntries(keys.map((k, i) => [k, r.amounts[i]])) },
     style: r.isGroup ? "heading" : undefined,
     indent: r.level,
   }));
 }
+
+const cellsFor = (name: string, keys: string[], values: Array<string | null>) => ({
+  name,
+  ...Object.fromEntries(keys.map((k, i) => [k, values[i]])),
+});
 
 const csvIds = z
   .string()
@@ -43,36 +51,46 @@ const csvIds = z
 
 const rangeSchema = z.object({ from: isoDate, to: isoDate });
 
+/**
+ * Cash / bank book in the Tally horizontal form: receipts ("To ...") on the left, payments ("By ...")
+ * on the right, the opening balance first on the left and the closing balance last on the right, so
+ * both sides total the same. An overdrawn balance moves to the other side.
+ */
 function bookDoc(data: Awaited<ReturnType<typeof cashBankBook>>): Body {
   const title = data.kind === "cash" ? "Cash Book" : "Bank Book";
-  const columns = [
-    { key: "date", label: "Date", type: "date" as const },
-    { key: "voucher", label: "Voucher", width: 1 },
-    { key: "particulars", label: "Particulars", width: 3 },
-    { key: "reference", label: "Ref / UTR", width: 1 },
-    { key: "receipt", label: "Receipt (Dr)", type: "money" as const },
-    { key: "payment", label: "Payment (Cr)", type: "money" as const },
-    { key: "balance", label: "Balance", type: "money" as const },
+  const side = (label: string): ReportColumn[] => [
+    { key: "date", label: "Date", type: "date" },
+    { key: "particulars", label, width: 3 },
+    { key: "voucher", label: "Vch No.", width: 1 },
+    { key: "amount", label: "Amount", type: "money" },
   ];
-  const sections: ReportSection[] = data.accounts.map((a) => ({
-    title: `${a.code} ${a.name}`,
-    columns,
-    rows: [
-      { cells: { particulars: "Opening balance", balance: a.opening }, style: "muted" },
-      ...a.lines.map((l) => ({
-        cells: {
-          date: l.date,
-          voucher: l.voucherNumber + (l.entryStatus === "reversed" ? " (reversed)" : ""),
-          particulars: [l.particulars, l.narration || l.description].filter(Boolean).join(" - "),
-          reference: l.reference,
-          receipt: l.receipt === "0.00" ? null : l.receipt,
-          payment: l.payment === "0.00" ? null : l.payment,
-          balance: l.balance,
-        },
-      })),
-      { cells: { particulars: "Total / closing balance", receipt: a.receipts, payment: a.payments, balance: a.closing }, style: "total" },
-    ],
-  }));
+  const sections: ReportSection[] = data.accounts.map((a) => {
+    const opening = money(a.opening);
+    const closing = money(a.closing);
+    const left: ReportRow[] = [];
+    const right: ReportRow[] = [];
+    if (opening.gte(0)) left.push({ cells: { date: data.from, particulars: "To Opening balance", amount: fmt(opening) }, style: "heading" });
+    else right.push({ cells: { date: data.from, particulars: "By Opening balance (overdrawn)", amount: fmt(opening.neg()) }, style: "heading" });
+    for (const l of a.lines) {
+      const text = [l.particulars, l.narration || l.description].filter(Boolean).join(" - ") + (l.reference ? ` (Ref ${l.reference})` : "");
+      const voucher = l.voucherNumber + (l.entryStatus === "reversed" ? " (reversed)" : "");
+      if (!money(l.receipt).isZero()) left.push({ cells: { date: l.date, particulars: `To ${text}`, voucher, amount: l.receipt }, indent: 1 });
+      if (!money(l.payment).isZero()) right.push({ cells: { date: l.date, particulars: `By ${text}`, voucher, amount: l.payment }, indent: 1 });
+    }
+    if (closing.gte(0)) right.push({ cells: { date: data.to, particulars: "By Closing balance", amount: fmt(closing) }, style: "heading" });
+    else left.push({ cells: { date: data.to, particulars: "To Closing balance (overdrawn)", amount: fmt(closing.neg()) }, style: "heading" });
+    const leftTotal = (opening.gte(0) ? opening : ZERO).plus(money(a.receipts)).plus(closing.lt(0) ? closing.neg() : ZERO);
+    const rightTotal = money(a.payments).plus(closing.gte(0) ? closing : ZERO).plus(opening.lt(0) ? opening.neg() : ZERO);
+    return {
+      title: `${a.code} ${a.name}`,
+      columns: [],
+      rows: [],
+      sides: [
+        { columns: side("Receipts"), rows: left, total: { cells: { particulars: "Total", amount: fmt(leftTotal) }, style: "total" } },
+        { columns: side("Payments"), rows: right, total: { cells: { particulars: "Total", amount: fmt(rightTotal) }, style: "total" } },
+      ],
+    };
+  });
   if (data.accounts.length > 1) {
     sections.push({
       title: "All ledgers",
@@ -95,6 +113,15 @@ function bookDoc(data: Awaited<ReturnType<typeof cashBankBook>>): Body {
     fileName: `${title.replace(/ /g, "-")}_${data.from}_${data.to}`,
   };
 }
+
+/** Trial balance groups in the order Tally prints them. */
+const TB_GROUPS: Array<[AccountType, string]> = [
+  ["equity", "Capital, Funds & Reserves"],
+  ["liability", "Liabilities"],
+  ["asset", "Assets"],
+  ["income", "Income"],
+  ["expense", "Expenditure"],
+];
 
 export const REPORTS = {
   "cash-book": {
@@ -158,7 +185,7 @@ export const REPORTS = {
     title: "Trial Balance",
     permission: ["accounting.view"],
     schema: z.object({ asOf: isoDate, from: isoDate.optional() }),
-    run: (soc: string, p: { asOf: string; from?: string }) => trialBalance({ societyId: soc, ...p }),
+    run: (soc: string, p: { asOf: string; from?: string }) => trialBalance({ societyId: soc, ...p, includeZero: true }),
     toDoc: (data: Awaited<ReturnType<typeof trialBalance>>): Body => {
       const withPeriod = !!data.from;
       const columns = [
@@ -182,8 +209,18 @@ export const REPORTS = {
           {
             columns,
             rows: [
-              ...data.rows.map((r) => ({ cells: { ...r, name: `${r.code}  ${r.name}` } })),
-              { cells: { name: "Total", ...data.totals }, style: "total" as const },
+              ...TB_GROUPS.flatMap(([type, label]): ReportRow[] => {
+                const list = data.rows.filter((r) => r.accountType === type);
+                if (!list.length) return [];
+                const sums = Object.fromEntries(
+                  columns.slice(1).map((c) => [c.key, fmt(list.reduce((t, r) => t.plus(money(r[c.key as keyof typeof r])), ZERO))])
+                );
+                return [
+                  { cells: { name: label, ...sums }, style: "heading" },
+                  ...list.map((r): ReportRow => ({ cells: { ...r, name: `${r.code}  ${r.name}` }, indent: 1 })),
+                ];
+              }),
+              { cells: { name: "Grand Total", ...data.totals }, style: "total" as const },
             ],
           },
         ],
@@ -196,16 +233,31 @@ export const REPORTS = {
     title: "Balance Sheet",
     permission: ["accounting.view_balance_sheet"],
     schema: z.object({ asOf: isoDate, compareAsOf: isoDate.optional() }),
-    run: (soc: string, p: { asOf: string; compareAsOf?: string }) => balanceSheet({ societyId: soc, ...p }),
+    run: (soc: string, p: { asOf: string; compareAsOf?: string }) => balanceSheet({ societyId: soc, ...p, includeZero: true }),
     toDoc: (data: Awaited<ReturnType<typeof balanceSheet>>): Body => {
+      // Tally horizontal form: Liabilities & funds on the left, assets on the right, equal totals.
       const keys = data.columns.map((_, i) => `c${i}`);
-      const columns = [
-        { key: "name", label: "Particulars", width: 4 },
-        ...data.columns.map((d, i) => ({ key: keys[i], label: `As on ${formatDate(d)}`, type: "money" as const })),
+      const cols = (label: string): ReportColumn[] => [
+        { key: "name", label, width: 4 },
+        ...data.columns.map((d, i) => ({ key: keys[i], label: data.columns.length > 1 ? `As on ${formatDate(d)}` : "Amount", type: "money" as const })),
       ];
-      const tot = (label: string, values: string[]): ReportRow => ({
-        cells: { name: label, ...Object.fromEntries(keys.map((k, i) => [k, values[i]])) },
-        style: "total",
+      const ie = data.incomeExpenditure;
+      // A difference (books not balanced) is shown on the short side, as Tally does, so the totals agree;
+      // the warning note below still says the balance sheet does not tally.
+      const diff = data.difference.map((d) => money(d));
+      const left: ReportRow[] = [
+        ...tallyRows(data.liabilities.rows, keys),
+        ...tallyRows(data.equity.rows, keys),
+        { cells: cellsFor("Income & Expenditure Account", keys, ie.total), style: "heading" },
+        { cells: cellsFor("Opening balance (surplus brought forward)", keys, ie.broughtForward), indent: 1 },
+        { cells: cellsFor("Add: surplus / (deficit) for the year", keys, ie.currentYear), indent: 1 },
+      ];
+      const right: ReportRow[] = tallyRows(data.assets.rows, keys);
+      if (diff.some((d) => d.gt(0))) left.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.gt(0) ? fmt(d) : null))), style: "muted" });
+      if (diff.some((d) => d.lt(0))) right.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.lt(0) ? fmt(d.neg()) : null))), style: "muted" });
+      const total = data.totalAssets.map((a, i) => {
+        const l = money(data.totalLiabilitiesAndFunds[i]);
+        return fmt(money(a).gt(l) ? money(a) : l);
       });
       return {
         title: "Balance Sheet",
@@ -213,25 +265,18 @@ export const REPORTS = {
         filters: data.compareAsOf ? [{ label: "Compared with", value: formatDate(data.compareAsOf) }] : [],
         sections: [
           {
-            title: "Liabilities and funds",
-            columns,
-            rows: [
-              ...statementRows(data.liabilities.rows, keys),
-              tot("Total liabilities", data.liabilities.totals),
-              ...statementRows(data.equity.rows, keys),
-              tot("Total funds and reserves", data.equity.totals),
-              { cells: { name: "Income & expenditure: surplus brought forward", ...Object.fromEntries(keys.map((k, i) => [k, data.incomeExpenditure.broughtForward[i]])) } },
-              { cells: { name: "Income & expenditure: surplus for the current year", ...Object.fromEntries(keys.map((k, i) => [k, data.incomeExpenditure.currentYear[i]])) } },
-              tot("Total liabilities and funds", data.totalLiabilitiesAndFunds),
+            columns: [],
+            rows: [],
+            sides: [
+              { columns: cols("Liabilities & Funds"), rows: left, total: { cells: cellsFor("Total", keys, total), style: "total" } },
+              { columns: cols("Assets"), rows: right, total: { cells: cellsFor("Total", keys, total), style: "total" } },
             ],
           },
-          {
-            title: "Assets",
-            columns,
-            rows: [...statementRows(data.assets.rows, keys), tot("Total assets", data.totalAssets)],
-          },
         ],
-        notes: data.isBalanced ? [] : [`WARNING: the balance sheet does not balance (difference ${data.difference.join(" / ")}).`],
+        notes: [
+          "Every active ledger of the chart of accounts is listed; a ledger with no balance shows 0.00.",
+          ...(data.isBalanced ? [] : [`WARNING: the balance sheet does not balance (difference ${data.difference.join(" / ")}).`]),
+        ],
         fileName: `Balance-Sheet_${data.asOf}`,
       };
     },
@@ -241,29 +286,43 @@ export const REPORTS = {
     permission: ["accounting.view_balance_sheet"],
     schema: rangeSchema.extend({ compareFrom: isoDate.optional(), compareTo: isoDate.optional() }),
     run: (soc: string, p: { from: string; to: string; compareFrom?: string; compareTo?: string }) =>
-      incomeAndExpenditure({ societyId: soc, ...p }),
+      incomeAndExpenditure({ societyId: soc, ...p, includeZero: true }),
     toDoc: (data: Awaited<ReturnType<typeof incomeAndExpenditure>>): Body => {
+      // Tally horizontal form: expenditure on the left, income on the right; the surplus is the
+      // balancing figure on the expenditure side (a deficit on the income side), so the totals agree.
       const keys = data.periods.map((_, i) => `c${i}`);
-      const columns = [
-        { key: "name", label: "Particulars", width: 4 },
-        ...data.periods.map((p, i) => ({ key: keys[i], label: range(p), type: "money" as const })),
+      const cols = (label: string): ReportColumn[] => [
+        { key: "name", label, width: 4 },
+        ...data.periods.map((p, i) => ({ key: keys[i], label: data.periods.length > 1 ? range(p) : "Amount", type: "money" as const })),
       ];
-      const tot = (label: string, values: string[]): ReportRow => ({
-        cells: { name: label, ...Object.fromEntries(keys.map((k, i) => [k, values[i]])) },
-        style: "total",
+      const surplus = data.surplus.map((x) => money(x));
+      const left = tallyRows(data.expenditure.rows, keys);
+      const right = tallyRows(data.income.rows, keys);
+      if (surplus.some((x) => x.gt(0)))
+        left.push({ cells: cellsFor("Excess of Income over Expenditure (surplus)", keys, surplus.map((x) => (x.gt(0) ? fmt(x) : null))), style: "heading" });
+      if (surplus.some((x) => x.lt(0)))
+        right.push({ cells: cellsFor("Excess of Expenditure over Income (deficit)", keys, surplus.map((x) => (x.lt(0) ? fmt(x.neg()) : null))), style: "heading" });
+      const total = data.income.totals.map((inc, i) => {
+        const e = money(data.expenditure.totals[i]);
+        return fmt(money(inc).gt(e) ? money(inc) : e);
       });
       return {
         title: "Income and Expenditure Account",
         period: range(data.periods[0]),
         filters: data.periods[1] ? [{ label: "Compared with", value: range(data.periods[1]) }] : [],
         sections: [
-          { title: "Income", columns, rows: [...statementRows(data.income.rows, keys), tot("Total income", data.income.totals)] },
           {
-            title: "Expenditure",
-            columns,
-            rows: [...statementRows(data.expenditure.rows, keys), tot("Total expenditure", data.expenditure.totals)],
+            columns: [],
+            rows: [],
+            sides: [
+              { columns: cols("Expenditure"), rows: left, total: { cells: cellsFor("Total", keys, total), style: "total" } },
+              { columns: cols("Income"), rows: right, total: { cells: cellsFor("Total", keys, total), style: "total" } },
+            ],
           },
-          { columns, rows: [tot("Surplus / (deficit)", data.surplus)] },
+        ],
+        notes: [
+          "Every active income and expenditure ledger is listed; a ledger with no entries shows 0.00.",
+          `Total income ${data.income.totals.join(" / ")}; total expenditure ${data.expenditure.totals.join(" / ")}; surplus / (deficit) ${data.surplus.join(" / ")}.`,
         ],
         fileName: `Income-Expenditure_${data.periods[0].from}_${data.periods[0].to}`,
       };

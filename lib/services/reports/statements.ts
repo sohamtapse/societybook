@@ -218,6 +218,7 @@ interface AccountNode {
   type: AccountType;
   parentId: string | null;
   isGroup: boolean;
+  isActive: boolean;
 }
 
 export interface StatementRow {
@@ -231,7 +232,7 @@ export interface StatementRow {
 
 async function chart(societyId: string): Promise<AccountNode[]> {
   const rows = await q(sql`
-    SELECT id, code, name, account_type, parent_account_id, is_group FROM chart_of_accounts
+    SELECT id, code, name, account_type, parent_account_id, is_group, is_active FROM chart_of_accounts
     WHERE society_id = ${societyId} ORDER BY code`);
   return rows.map((r) => ({
     id: String(r.id),
@@ -240,6 +241,7 @@ async function chart(societyId: string): Promise<AccountNode[]> {
     type: r.account_type as AccountType,
     parentId: (r.parent_account_id as string | null) ?? null,
     isGroup: Boolean(r.is_group),
+    isActive: r.is_active !== false,
   }));
 }
 
@@ -261,9 +263,10 @@ async function netDebits(societyId: string, from: string | null, to: string, clo
 /**
  * Rows for one account type, grouped by the chart's hierarchy. Each column is a map of
  * accountId -> amount in the statement's natural sign (debit-positive for assets/expenses,
- * credit-positive for liabilities/equity/income). Accounts that are zero in every column are hidden.
+ * credit-positive for liabilities/equity/income). Accounts that are zero in every column are hidden,
+ * unless `includeZero` is set: then every active ledger of the chart is listed (with 0), as in Tally.
  */
-function grouped(nodes: AccountNode[], type: AccountType, columns: Array<Map<string, Decimal>>) {
+function grouped(nodes: AccountNode[], type: AccountType, columns: Array<Map<string, Decimal>>, includeZero = false) {
   const sign = type === "asset" || type === "expense" ? 1 : -1;
   const children = new Map<string | null, AccountNode[]>();
   const ofType = nodes.filter((n) => n.type === type);
@@ -289,7 +292,8 @@ function grouped(nodes: AccountNode[], type: AccountType, columns: Array<Map<str
       totals = columns.map((c) => (c.get(n.id) ?? ZERO).times(sign));
     }
     const hasChildRows = rows.length > at;
-    if (hasChildRows || totals.some((t) => !t.isZero())) {
+    const listedAsZero = includeZero && !n.isGroup && n.isActive;
+    if (hasChildRows || listedAsZero || totals.some((t) => !t.isZero())) {
       rows.splice(at, 0, {
         accountId: n.id,
         code: n.code,
@@ -326,7 +330,7 @@ function surplusOf(nodes: AccountNode[], bal: Map<string, Decimal>) {
  * earlier years plus the surplus/deficit of the current financial year. Assets must equal
  * liabilities + equity + that surplus; `isBalanced` says whether they do.
  */
-export async function balanceSheet(params: { societyId: string; asOf: string; compareAsOf?: string }) {
+export async function balanceSheet(params: { societyId: string; asOf: string; compareAsOf?: string; includeZero?: boolean }) {
   assertDate(params.asOf, "asOf");
   assertDate(params.compareAsOf, "compareAsOf");
   const dates = [params.asOf, ...(params.compareAsOf ? [params.compareAsOf] : [])];
@@ -349,9 +353,10 @@ export async function balanceSheet(params: { societyId: string; asOf: string; co
   const broughtForward = priorCols.map((c) => surplusOf(nodes, c));
   const currentYear = totalSurplus.map((t, i) => t.minus(broughtForward[i]));
 
-  const assets = grouped(nodes, "asset", cols);
-  const liabilities = grouped(nodes, "liability", cols);
-  const equity = grouped(nodes, "equity", cols);
+  const z = !!params.includeZero;
+  const assets = grouped(nodes, "asset", cols, z);
+  const liabilities = grouped(nodes, "liability", cols, z);
+  const equity = grouped(nodes, "equity", cols, z);
   const totalAssets = assets.totals;
   const totalLiabilitiesAndFunds = dates.map((_, i) =>
     liabilities.totals[i].plus(equity.totals[i]).plus(totalSurplus[i])
@@ -384,6 +389,8 @@ export async function incomeAndExpenditure(params: {
   to: string;
   compareFrom?: string;
   compareTo?: string;
+  /** List every active income/expense ledger, with 0 when unused. */
+  includeZero?: boolean;
 }) {
   assertRange(params.from, params.to);
   if (!!params.compareFrom !== !!params.compareTo) {
@@ -396,8 +403,8 @@ export async function incomeAndExpenditure(params: {
   ];
   const nodes = await chart(params.societyId);
   const cols = await Promise.all(periods.map((p) => netDebits(params.societyId, p.from, p.to, ALWAYS)));
-  const income = grouped(nodes, "income", cols);
-  const expenditure = grouped(nodes, "expense", cols);
+  const income = grouped(nodes, "income", cols, !!params.includeZero);
+  const expenditure = grouped(nodes, "expense", cols, !!params.includeZero);
   const surplus = periods.map((_, i) => income.totals[i].minus(expenditure.totals[i]));
   return {
     periods,

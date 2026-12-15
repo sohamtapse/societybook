@@ -39,29 +39,39 @@ export interface TrialBalanceRow {
   closingCredit: string;
 }
 
-export async function trialBalance(params: { societyId: string; asOf: string; from?: string }) {
+/**
+ * Trial balance as on `asOf` (with opening / period columns when `from` is given). Accounts with no
+ * balance and no movement are left out, unless `includeZero` is set: then every active ledger of the
+ * chart is listed, with 0, as the printed report does.
+ */
+export async function trialBalance(params: { societyId: string; asOf: string; from?: string; includeZero?: boolean }) {
   assertDate(params.asOf, "asOf");
   assertDate(params.from, "from");
   const from = params.from ?? "0001-01-01";
   const rows = await q(sql`
-    SELECT a.id, a.code, a.name, a.account_type,
+    SELECT a.id, a.code, a.name, a.account_type, a.is_group, a.is_active,
       COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.entry_date < ${from}), 0) AS opening_net,
       COALESCE(SUM(l.debit)  FILTER (WHERE l.entry_date >= ${from}), 0) AS period_debit,
       COALESCE(SUM(l.credit) FILTER (WHERE l.entry_date >= ${from}), 0) AS period_credit
     FROM chart_of_accounts a
-    JOIN journal_lines l ON l.society_id = a.society_id AND l.account_id = a.id
-    JOIN journal_entries e ON e.society_id = l.society_id AND e.id = l.journal_entry_id
+    LEFT JOIN (
+      journal_lines l
+      JOIN journal_entries e ON e.society_id = l.society_id AND e.id = l.journal_entry_id
+        AND e.status IN ${COUNTED}
+        -- the year-end closing entry counts only after the day it is dated (see reports/common)
+        AND ${excludeClosingFrom(sql`e`, params.asOf)}
+    ) ON l.society_id = a.society_id AND l.account_id = a.id AND l.entry_date <= ${params.asOf}
     WHERE a.society_id = ${params.societyId}
-      AND e.status IN ${COUNTED}
-      AND l.entry_date <= ${params.asOf}
-      -- the year-end closing entry counts only after the day it is dated (see reports/common)
-      AND ${excludeClosingFrom(sql`e`, params.asOf)}
-    GROUP BY a.id, a.code, a.name, a.account_type
+    GROUP BY a.id, a.code, a.name, a.account_type, a.is_group, a.is_active
     ORDER BY a.code`);
 
   const split = (net: ReturnType<typeof money>) =>
     net.gte(0) ? { dr: fmt(net), cr: "0.00" } : { dr: "0.00", cr: fmt(net.neg()) };
 
+  // Ledgers listed even at 0 when includeZero is set: active, postable accounts.
+  const keepZero = new Set(
+    params.includeZero ? rows.filter((r) => !r.is_group && r.is_active !== false).map((r) => String(r.id)) : []
+  );
   const out: TrialBalanceRow[] = rows
     .map((r) => {
       const opening = money(String(r.opening_net));
@@ -83,9 +93,10 @@ export async function trialBalance(params: { societyId: string; asOf: string; fr
         closingCredit: c.cr,
       };
     })
-    // hide accounts that net to nothing and had no movement
+    // hide accounts that net to nothing and had no movement (all ledgers are kept with includeZero)
     .filter(
       (r) =>
+        keepZero.has(r.accountId) ||
         !(
           money(r.closingDebit).isZero() &&
           money(r.closingCredit).isZero() &&
