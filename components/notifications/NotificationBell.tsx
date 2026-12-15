@@ -22,7 +22,10 @@ interface ListResponse {
   nextBefore: string | null;
 }
 
-const POLL_MS = 60_000;
+/** Background check for new notifications while the tab is visible. */
+const POLL_MS = 3 * 60_000;
+/** Coming back to the tab refreshes only if the last check is older than this. */
+const FRESH_MS = 60_000;
 
 /**
  * Bell with an unread count and a drop-down of the latest notifications.
@@ -48,8 +51,11 @@ export function NotificationBell({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  /** When the list was last requested (ms); 0 = never. */
+  const lastLoad = useRef(0);
 
   const load = useCallback(async () => {
+    lastLoad.current = Date.now();
     try {
       const r = await call<ListResponse>(`${base}?limit=20`, { loginPath });
       setItems(r.notifications);
@@ -61,13 +67,16 @@ export function NotificationBell({
     }
   }, [base, loginPath]);
 
-  // Initial load, then poll while the tab is visible.
+  // Initial load, then poll every few minutes while the tab is visible. Returning to the tab
+  // refreshes at once, unless the list was checked within the last minute.
   useEffect(() => {
     const first = setTimeout(load, 0);
     const t = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current >= POLL_MS - 1_000) void load();
     }, POLL_MS);
-    const onVisible = () => document.visibilityState === "visible" && void load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastLoad.current >= FRESH_MS) void load();
+    };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(first);
