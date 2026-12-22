@@ -60,8 +60,8 @@ export function ComplaintsClient(props: { perms: ComplaintPerms; flats: FlatOpt[
       <div>
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-950 dark:text-white">Complaints</h1>
         <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-          Record complaints from residents, assign them to staff and track them until they are resolved. Every change is kept in
-          the complaint&apos;s history.
+          Complaints raised by residents in the portal or recorded by staff. Assign them and track them until they are resolved.
+          Every change is kept in the complaint&apos;s history.
         </p>
       </div>
 
@@ -302,6 +302,7 @@ function ListPanel(ctx: ComplaintsCtx) {
                   </td>
                   <td className={tdCls}>
                     <Badge tone={STATUS_META[c.status].tone}>{STATUS_META[c.status].label}</Badge>
+                    {c.visibility === "everyone" && <div className="text-[10px] text-zinc-500 mt-0.5 whitespace-nowrap">All residents see it</div>}
                   </td>
                   <td className={`${tdCls} whitespace-nowrap`}>{c.assignedTo ?? <span className="text-zinc-400">—</span>}</td>
                   <td className={`${tdCls} whitespace-nowrap`}>
@@ -407,6 +408,8 @@ export function ComplaintFormModal({
     ? flats.filter((x) => x.id === flatId || x.label.toLowerCase().includes(flatFilter.trim().toLowerCase()))
     : flats;
   // Flats that are not in the picker (e.g. edit by someone without the list) keep their value.
+  // A complaint raised in the portal keeps its flat and origin (the server refuses to change them).
+  const fromPortal = v?.reportedVia === "portal";
   const flatKnown = !flatId || flats.some((x) => x.id === flatId);
 
   async function save(e: React.FormEvent) {
@@ -467,12 +470,12 @@ export function ComplaintFormModal({
               ))}
             </select>
           </Field>
-          <Field label="Flat" hint="Leave as “Common area” for lifts, gates, parking and the like.">
+          <Field label="Flat" hint={fromPortal ? "Raised by this flat in the resident portal." : "Leave as “Common area” for lifts, gates, parking and the like."}>
             <div className="flex gap-2">
-              {flats.length > 15 && (
+              {flats.length > 15 && !fromPortal && (
                 <input className={`${inputCls} w-24`} placeholder="Filter" value={flatFilter} onChange={(e) => setFlatFilter(e.target.value)} aria-label="Filter flats" />
               )}
-              <select className={inputCls} value={flatId} onChange={(e) => setFlatId(e.target.value)}>
+              <select className={inputCls} value={flatId} onChange={(e) => setFlatId(e.target.value)} disabled={fromPortal}>
                 <option value="">Common area / no flat</option>
                 {!flatKnown && <option value={flatId}>Current flat</option>}
                 {shownFlats.map((x) => (
@@ -495,8 +498,8 @@ export function ComplaintFormModal({
             <input className={inputCls} value={location} onChange={(e) => setLocation(e.target.value)} maxLength={200} placeholder="e.g. B wing lift, terrace" />
           </Field>
           <Field label="Reported via">
-            <select className={inputCls} value={via} onChange={(e) => setVia(e.target.value as ReportedVia)}>
-              {(Object.keys(REPORTED_VIA_LABEL) as ReportedVia[]).map((k) => (
+            <select className={inputCls} value={via} onChange={(e) => setVia(e.target.value as ReportedVia)} disabled={fromPortal}>
+              {(Object.keys(REPORTED_VIA_LABEL) as ReportedVia[]).filter((k) => fromPortal || k !== "portal").map((k) => (
                 <option key={k} value={k}>
                   {REPORTED_VIA_LABEL[k]}
                 </option>

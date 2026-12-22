@@ -60,7 +60,9 @@ export const complaints = pgTable(
     description: text("description").notNull(),
     reportedByName: varchar("reported_by_name", { length: 255 }),
     reportedByPhone: varchar("reported_by_phone", { length: 32 }),
-    reportedVia: varchar("reported_via", { length: 32 }).notNull().default("staff"), // staff | phone | walk_in | email | whatsapp | letter | other
+    reportedVia: varchar("reported_via", { length: 32 }).notNull().default("staff"), // staff | phone | walk_in | email | whatsapp | letter | other | portal (raised by a resident)
+    /** Who sees it besides its own flat: staff | everyone (all flats of the society). */
+    visibility: varchar("visibility", { length: 16 }).notNull().default("staff"),
     location: varchar("location", { length: 255 }),
     dueDate: date("due_date"),
     resolutionNotes: text("resolution_notes"),
@@ -99,8 +101,12 @@ export const complaints = pgTable(
     check("complaints_priority_chk", sql`${table.priority} IN ('low', 'medium', 'high', 'urgent')`),
     check(
       "complaints_reported_via_chk",
-      sql`${table.reportedVia} IN ('staff', 'phone', 'walk_in', 'email', 'whatsapp', 'letter', 'other')`
+      sql`${table.reportedVia} IN ('staff', 'phone', 'walk_in', 'email', 'whatsapp', 'letter', 'other', 'portal')`
     ),
+    check("complaints_visibility_chk", sql`${table.visibility} IN ('staff', 'everyone')`),
+    index("complaints_society_everyone_idx")
+      .on(table.societyId, table.createdAt.desc())
+      .where(sql`${table.visibility} = 'everyone'`),
   ]
 );
 

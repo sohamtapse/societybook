@@ -271,7 +271,7 @@ async function main() {
     }
     console.log("\n    Resident routes reject anonymous (401) and staff (403)");
     const residentRoutes: Array<[string, string]> = [
-      ["GET", "/api/resident/complaints"], ["GET", `/api/resident/complaints/${UUID0}`],
+      ["GET", "/api/resident/complaints"], ["POST", "/api/resident/complaints"], ["GET", `/api/resident/complaints/${UUID0}`],
       ["GET", "/api/resident/notices"], ["GET", `/api/resident/notices/${UUID0}`], ["GET", `/api/resident/notices/${UUID0}/attachments/${UUID0}`],
       ["GET", "/api/resident/notifications"], ["POST", "/api/resident/notifications/read"],
     ];
@@ -540,6 +540,34 @@ async function main() {
     r = await rOwnerB.get("/api/resident/complaints");
     check("society B unaffected by A's setting", r.status === 200 && r.body.complaints?.length === 1, r.body);
     await db.update(societySettings).set({ residentComplaintsVisible: true }).where(eq(societySettings.societyId, socA.id));
+
+    console.log("\n[6b] Residents raise complaints for staff only or for everyone");
+    const cats = (await rOwner.get("/api/resident/complaints")).body.categories as Json[];
+    const raise = (extra: Json) => rOwner.post("/api/resident/complaints", { categoryId: cats[0].id, title: "Raised online", description: "From the portal", ...extra });
+    r = await raise({ visibility: "staff" });
+    check("owner raises one for staff only (201)", r.status === 201 && r.body.complaint?.visibility === "staff", r.body);
+    const priv = r.body.complaint;
+    r = await raise({ visibility: "everyone" });
+    check("owner raises one for everyone (201)", r.status === 201 && r.body.complaint?.visibility === "everyone", r.body);
+    const open = r.body.complaint;
+    r = await raise({});
+    check("visibility must be chosen (400)", r.status === 400, r.status);
+    r = await raise({ visibility: "staff", flatId: UUID0 });
+    check("the body cannot name a flat (400)", r.status === 400, r.status);
+    r = await rTenant.get("/api/resident/complaints");
+    check("another flat lists only the shared one", r.status === 200 && r.body.shared?.length === 1 && r.body.shared[0].id === open.id && !JSON.stringify(r.body).includes(priv.id), r.body);
+    r = await rTenant.get(`/api/resident/complaints/${priv.id}`);
+    check("another flat cannot open the staff-only one (404)", r.status === 404, r.status);
+    r = await rTenant.get(`/api/resident/complaints/${open.id}`);
+    check("another flat opens the shared one", r.status === 200 && r.body.complaint?.mine === false, r.body);
+    r = await rOwnerB.get(`/api/resident/complaints/${open.id}`);
+    check("society B cannot open it (404)", r.status === 404, r.status);
+    r = await cAcc.post(`${C}/${open.id}/hide`, {});
+    check("hiding needs complaints.assign (403)", r.status === 403, r.status);
+    r = await cA.post(`${C}/${open.id}/hide`, {});
+    check("staff hide it from other residents", r.status === 200 && r.body.complaint?.visibility === "staff", r.body);
+    r = await rTenant.get(`/api/resident/complaints/${open.id}`);
+    check("then another flat cannot open it (404)", r.status === 404, r.status);
 
     // ------------------------------------------------------------ 7. notices
     console.log("\n[7] Notices");

@@ -27,17 +27,22 @@ import { notifyFlats, notifyStaff } from "@/lib/services/notifications/notificat
  *  Commenting and attaching files need any of create / assign / resolve.
  *
  * Status: open → in_progress ⇄ on_hold → resolved → closed; resolved / closed can be reopened.
- * Every change is written to complaint_events (append-only in the database). Residents never
- * create complaints (outside the initial scope); when the society shows complaints to residents,
- * a flat sees its own complaints with public comments and public history only.
+ * Every change is written to complaint_events (append-only in the database).
+ *
+ * Residents: when the society shows complaints in the portal, a flat can raise complaints, for
+ * staff only or for everyone. It sees its own complaints and those other flats raised for
+ * everyone, with public comments and public history only. Staff can hide a complaint from other
+ * flats, but can never open up one that was sent to staff only.
  */
 
 export const PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 export const STATUSES = ["open", "in_progress", "on_hold", "resolved", "closed"] as const;
 export const REPORTED_VIA = ["staff", "phone", "walk_in", "email", "whatsapp", "letter", "other"] as const;
+export const VISIBILITIES = ["staff", "everyone"] as const;
 export const STATUS_ACTIONS = ["start", "hold", "resume", "resolve", "close", "reopen"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 export type Status = (typeof STATUSES)[number];
+export type Visibility = (typeof VISIBILITIES)[number];
 export type StatusAction = (typeof STATUS_ACTIONS)[number];
 
 export interface Actor {
@@ -249,6 +254,15 @@ export interface ComplaintFields {
   assignedToUserId?: string | null;
 }
 
+/** Numbers run 1, 2, 3... per society: holds a per-society lock until the transaction ends. */
+async function nextComplaintNumber(tx: Tx, societyId: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"complaint-no:" + societyId}, 0))`);
+  const [{ next }] = (
+    await tx.execute(sql`SELECT COALESCE(MAX(complaint_number), 0) + 1 AS next FROM complaints WHERE society_id = ${societyId}`)
+  ).rows as Array<{ next: number }>;
+  return Number(next);
+}
+
 export async function createComplaint(input: { societyId: string; actor: Actor; data: ComplaintFields }) {
   need(input.actor, "complaints.create");
   const d = input.data;
@@ -258,16 +272,12 @@ export async function createComplaint(input: { societyId: string; actor: Actor; 
   const created = await db.transaction(async (tx) => {
     if (d.flatId) await assertFlat(tx, input.societyId, d.flatId);
     const cat = await assertCategory(tx, input.societyId, d.categoryId);
-    // Numbers run 1, 2, 3... per society: serialise numbering with a per-society lock.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"complaint-no:" + input.societyId}, 0))`);
-    const [{ next }] = (
-      await tx.execute(sql`SELECT COALESCE(MAX(complaint_number), 0) + 1 AS next FROM complaints WHERE society_id = ${input.societyId}`)
-    ).rows as Array<{ next: number }>;
+    const next = await nextComplaintNumber(tx, input.societyId);
     const [row] = await tx
       .insert(complaints)
       .values({
         societyId: input.societyId,
-        complaintNumber: Number(next),
+        complaintNumber: next,
         flatId: d.flatId ?? null,
         categoryId: cat.id,
         category: cat.name,
@@ -317,13 +327,20 @@ export async function updateComplaint(input: {
   societyId: string;
   actor: Actor;
   complaintId: string;
-  data: Partial<Pick<ComplaintFields, "flatId" | "categoryId" | "title" | "description" | "reportedByName" | "reportedByPhone" | "reportedVia" | "location">>;
+  data: Partial<Pick<ComplaintFields, "flatId" | "categoryId" | "title" | "description" | "reportedByName" | "reportedByPhone" | "location">> & { reportedVia?: ComplaintFields["reportedVia"] | "portal" };
 }) {
   need(input.actor, "complaints.create");
   const d = input.data;
   const { before, after } = await db.transaction(async (tx) => {
     const c = await getRow(tx, input.societyId, input.complaintId, true);
     if (c.status === "closed") throw new AccountingError("A closed complaint cannot be edited; reopen it first", "COMPLAINT_CLOSED", 409);
+    // The flat that raised a complaint in the portal owns it, so its origin cannot be rewritten.
+    if (c.reportedVia === "portal" && d.flatId !== undefined && d.flatId !== c.flatId) {
+      throw new AccountingError("The flat of a complaint raised by a resident cannot be changed", "RAISED_BY_RESIDENT", 409);
+    }
+    if (d.reportedVia !== undefined && d.reportedVia !== c.reportedVia && (d.reportedVia === "portal" || c.reportedVia === "portal")) {
+      throw new AccountingError("Complaints raised in the resident portal keep that origin", "RAISED_BY_RESIDENT", 409);
+    }
     const set: Partial<typeof complaints.$inferInsert> = { updatedAt: new Date(), updatedByUserId: input.actor.id };
     if (d.flatId !== undefined) {
       if (d.flatId) await assertFlat(tx, input.societyId, d.flatId);
@@ -420,6 +437,42 @@ export async function triageComplaint(input: { societyId: string; actor: Actor; 
     return { before: c, after: u };
   });
   await logSocietyAction({ societyId: input.societyId, actorType: "staff", actorId: input.actor.id, action: "complaint.triage", entityType: "complaints", entityId: before.id, metadata: { number: before.complaintNumber, priority: [before.priority, after.priority], dueDate: [before.dueDate, after.dueDate] } });
+  return after;
+}
+
+/**
+ * Hides a complaint that a resident raised for everyone from the other flats (e.g. abusive or
+ * private content), including the notifications they already received. One way only: the resident
+ * decided who may read it, so staff can narrow that but not widen it.
+ */
+export async function hideComplaintFromResidents(input: { societyId: string; actor: Actor; complaintId: string }) {
+  need(input.actor, "complaints.assign");
+  const after = await db.transaction(async (tx) => {
+    const c = await getRow(tx, input.societyId, input.complaintId, true);
+    if (c.visibility !== "everyone") throw new AccountingError("Other residents cannot see this complaint", "NO_CHANGE", 409);
+    const [u] = await tx
+      .update(complaints)
+      .set({ visibility: "staff", updatedAt: new Date(), updatedByUserId: input.actor.id })
+      .where(and(eq(complaints.societyId, input.societyId), eq(complaints.id, c.id)))
+      .returning();
+    await event(tx, { societyId: input.societyId, complaintId: c.id, event: "hidden", actorId: input.actor.id });
+    await tx.execute(sql`
+      DELETE FROM notifications n USING flat_portal_accounts a
+      WHERE n.society_id = ${input.societyId} AND n.entity_type = 'complaint' AND n.entity_id = ${c.id}
+        AND a.society_id = n.society_id AND a.id = n.portal_account_id
+        AND a.flat_id IS DISTINCT FROM ${c.flatId}::uuid`);
+    return u;
+  });
+  await logSocietyAction({ societyId: input.societyId, actorType: "staff", actorId: input.actor.id, action: "complaint.hide", entityType: "complaints", entityId: after.id, metadata: { number: after.complaintNumber, flatId: after.flatId } });
+  if (after.flatId && (await residentsSeeComplaints(input.societyId))) {
+    await notifyFlats(input.societyId, [after.flatId], {
+      type: "complaint.hidden",
+      title: `Complaint #${after.complaintNumber} is now visible to staff only`,
+      body: after.title,
+      entityType: "complaint",
+      entityId: after.id,
+    });
+  }
   return after;
 }
 
@@ -625,6 +678,7 @@ export async function listComplaints(societyId: string, actor: Actor, f: ListFil
       reportedByName: r.reportedByName,
       assignedToUserId: r.assignedToUserId,
       assignedTo: r.assignedToUserId ? who.get(r.assignedToUserId) ?? null : null,
+      visibility: r.visibility,
       dueDate: r.dueDate,
       overdue: !!r.dueDate && r.dueDate < today && ["open", "in_progress", "on_hold"].includes(r.status),
       createdAt: r.createdAt,
@@ -701,6 +755,7 @@ export async function getComplaintDetail(societyId: string, complaintId: string,
     you: {
       canEdit: open && can(actor, "complaints.create"),
       canAssign: open && can(actor, "complaints.assign"),
+      canHide: c.visibility === "everyone" && can(actor, "complaints.assign"),
       canChangeStatus: can(actor, "complaints.resolve"),
       canComment: open && canWrite,
       canAttach: open && canWrite,
@@ -719,42 +774,156 @@ export async function complaintForFiles(societyId: string, complaintId: string, 
 
 // ============================================================================ resident view
 
-/** A flat's own complaints, if the society shows complaints to residents (404 otherwise). */
-export async function listFlatComplaints(societyId: string, flatId: string) {
+async function assertResidentsSeeComplaints(societyId: string) {
   if (!(await residentsSeeComplaints(societyId))) {
-    throw new AccountingError("Complaint status is not available in this society's portal", "NOT_ENABLED", 404);
+    throw new AccountingError("Complaints are not available in this society's portal", "NOT_ENABLED", 404);
   }
-  const rows = await db
-    .select({
-      id: complaints.id,
-      complaintNumber: complaints.complaintNumber,
-      title: complaints.title,
-      category: complaints.category,
-      priority: complaints.priority,
-      status: complaints.status,
-      createdAt: complaints.createdAt,
-      updatedAt: complaints.updatedAt,
-      resolvedAt: complaints.resolvedAt,
-      closedAt: complaints.closedAt,
-    })
-    .from(complaints)
-    .where(and(eq(complaints.societyId, societyId), eq(complaints.flatId, flatId)))
-    .orderBy(desc(complaints.createdAt))
-    .limit(200);
-  return { complaints: rows };
 }
 
-/** One complaint of the flat: public comments and public history only, no staff names or files. */
-export async function getFlatComplaint(societyId: string, flatId: string, complaintId: string) {
-  if (!(await residentsSeeComplaints(societyId))) {
-    throw new AccountingError("Complaint status is not available in this society's portal", "NOT_ENABLED", 404);
+/** Each complaint can notify every flat, so one flat can raise only so many in 24 hours. */
+const MAX_RAISED_PER_DAY = 10;
+
+/** Staff who deal with complaints: system admins and holders of complaints.assign / complaints.resolve. */
+async function complaintStaff(societyId: string): Promise<string[]> {
+  const res = await db.execute(sql`
+    SELECT DISTINCT usr.user_id AS id
+    FROM user_society_roles usr
+    JOIN users u ON u.id = usr.user_id AND u.status = 'active'
+    JOIN society_roles r ON r.society_id = usr.society_id AND r.id = usr.role_id
+    LEFT JOIN role_permissions rp ON rp.society_id = r.society_id AND rp.role_id = r.id
+    LEFT JOIN permissions p ON p.id = rp.permission_id
+    WHERE usr.society_id = ${societyId} AND usr.is_active
+      AND (r.is_system_admin OR p.code IN ('complaints.assign', 'complaints.resolve'))`);
+  return (res.rows as Array<{ id: string }>).map((r) => r.id);
+}
+
+/** A resident raises a complaint for their own flat, for staff only or for everyone in the society. */
+export async function raiseComplaint(input: {
+  societyId: string;
+  flatId: string;
+  portalAccountId: string;
+  data: { categoryId: string; title: string; description: string; location?: string | null; visibility: Visibility };
+}) {
+  const { societyId, flatId, data: d } = input;
+  await assertResidentsSeeComplaints(societyId);
+  const created = await db.transaction(async (tx) => {
+    const cat = await assertCategory(tx, societyId, d.categoryId);
+    // The numbering lock also makes the daily limit safe against parallel requests.
+    const next = await nextComplaintNumber(tx, societyId);
+    const [{ n }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(complaints)
+      .where(
+        and(
+          eq(complaints.societyId, societyId),
+          eq(complaints.flatId, flatId),
+          eq(complaints.reportedVia, "portal"),
+          sql`${complaints.createdAt} > now() - interval '24 hours'`
+        )
+      );
+    if (Number(n) >= MAX_RAISED_PER_DAY) {
+      throw new AccountingError(
+        `Your flat has raised ${MAX_RAISED_PER_DAY} complaints in the last 24 hours. Please contact the society office`,
+        "TOO_MANY_COMPLAINTS",
+        429
+      );
+    }
+    const [row] = await tx
+      .insert(complaints)
+      .values({
+        societyId,
+        complaintNumber: next,
+        flatId,
+        categoryId: cat.id,
+        category: cat.name,
+        title: d.title.trim(),
+        description: d.description.trim(),
+        location: d.location?.trim() || null,
+        reportedVia: "portal",
+        visibility: d.visibility,
+      })
+      .returning();
+    await event(tx, { societyId, complaintId: row.id, event: "raised", to: "open", actorId: null });
+    return row;
+  });
+  await logSocietyAction({ societyId, actorType: "resident", actorId: input.portalAccountId, action: "complaint.raise", entityType: "complaints", entityId: created.id, metadata: { number: created.complaintNumber, category: created.category, visibility: created.visibility, flatId } });
+  const [flat] = await getFlatLabels(db, societyId, [flatId]);
+  const from = `Flat ${flat?.label ?? ""}`.trim();
+  await notifyStaff(societyId, await complaintStaff(societyId), {
+    type: "complaint.raised",
+    title: `New complaint from ${from}: ${ref(created)}`,
+    body: created.description.slice(0, 300),
+    entityType: "complaint",
+    entityId: created.id,
+  });
+  if (created.visibility === "everyone") {
+    const others = await db
+      .select({ id: flats.id })
+      .from(flats)
+      .where(and(eq(flats.societyId, societyId), sql`${flats.id} <> ${flatId}`));
+    await notifyFlats(societyId, others.map((f) => f.id), {
+      type: "complaint.shared",
+      title: `${from} raised a complaint: ${created.title}`,
+      body: created.description.slice(0, 300),
+      entityType: "complaint",
+      entityId: created.id,
+    });
   }
+  return { id: created.id, complaintNumber: created.complaintNumber, visibility: created.visibility };
+}
+
+/**
+ * The portal's Complaints tab: the flat's own complaints, those other flats raised for everyone,
+ * and the categories a new complaint can use (404 when the society does not show complaints).
+ */
+export async function listFlatComplaints(societyId: string, flatId: string) {
+  await assertResidentsSeeComplaints(societyId);
+  const pick = (cond: SQL | undefined, limit: number) =>
+    db
+      .select({
+        id: complaints.id,
+        complaintNumber: complaints.complaintNumber,
+        flatId: complaints.flatId,
+        title: complaints.title,
+        category: complaints.category,
+        priority: complaints.priority,
+        status: complaints.status,
+        visibility: complaints.visibility,
+        createdAt: complaints.createdAt,
+        updatedAt: complaints.updatedAt,
+        resolvedAt: complaints.resolvedAt,
+        closedAt: complaints.closedAt,
+      })
+      .from(complaints)
+      .where(and(eq(complaints.societyId, societyId), cond))
+      .orderBy(desc(complaints.createdAt))
+      .limit(limit);
+  const [own, shared, categories] = await Promise.all([
+    pick(eq(complaints.flatId, flatId), 200),
+    pick(and(eq(complaints.visibility, "everyone"), sql`${complaints.flatId} IS DISTINCT FROM ${flatId}::uuid`), 100),
+    listCategories(societyId, false),
+  ]);
+  const flatIds = [...new Set(shared.map((r) => r.flatId).filter((x): x is string => !!x))];
+  const labels = new Map((await getFlatLabels(db, societyId, flatIds)).map((f) => [f.id, f.label]));
+  const view = ({ flatId: f, ...r }: (typeof own)[number]) => ({ ...r, flatLabel: f && f !== flatId ? labels.get(f) ?? null : null });
+  return {
+    complaints: own.map(view),
+    shared: shared.map(view),
+    categories: categories.map((c) => ({ id: c.id, name: c.name })),
+  };
+}
+
+/** A complaint of the flat, or one raised for everyone: public comments and history only, no staff names, phone or files. */
+export async function getFlatComplaint(societyId: string, flatId: string, complaintId: string) {
+  await assertResidentsSeeComplaints(societyId);
   const [c] = await db
     .select()
     .from(complaints)
-    .where(and(eq(complaints.societyId, societyId), eq(complaints.id, complaintId), eq(complaints.flatId, flatId)))
+    .where(and(eq(complaints.societyId, societyId), eq(complaints.id, complaintId), or(eq(complaints.flatId, flatId), eq(complaints.visibility, "everyone"))))
     .limit(1);
   if (!c) throw new AccountingError("Complaint not found", "NOT_FOUND", 404);
+  const mine = c.flatId === flatId;
+  const [flat] = !mine && c.flatId ? await getFlatLabels(db, societyId, [c.flatId]) : [];
   const [comments, events] = await Promise.all([
     db
       .select({ id: complaintComments.id, body: complaintComments.body, createdAt: complaintComments.createdAt })
@@ -776,6 +945,9 @@ export async function getFlatComplaint(societyId: string, flatId: string, compla
       category: c.category,
       priority: c.priority,
       status: c.status,
+      visibility: c.visibility,
+      mine,
+      flatLabel: flat?.label ?? null,
       location: c.location,
       resolutionNotes: c.resolutionNotes,
       createdAt: c.createdAt,

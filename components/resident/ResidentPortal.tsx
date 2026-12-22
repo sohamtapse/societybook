@@ -36,7 +36,7 @@ import {
 import { PaySheet } from "./PaySheet";
 import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
 import { ResidentNotices } from "./ResidentNotices";
-import { ResidentComplaints, type ResidentComplaintRow } from "./ResidentComplaints";
+import { ResidentComplaints, type ResidentComplaintList } from "./ResidentComplaints";
 
 const LOGIN = "/resident-login";
 
@@ -65,16 +65,16 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
   const [view, setView] = useState<"home" | "notices" | "complaints">("home");
   const [noticeId, setNoticeId] = useState<string | null>(null);
   const [complaintId, setComplaintId] = useState<string | null>(null);
-  // The flat's complaints. The society may turn this off (NOT_ENABLED): then the tab is hidden.
+  // Complaints of the flat and those shared by other flats. The society may turn this off (NOT_ENABLED): then the tab is hidden.
   const [complaints, setComplaints] = useState<{
     enabled: boolean | null;
-    data?: { complaints: ResidentComplaintRow[] };
+    data?: ResidentComplaintList;
     error: string | null;
   }>({ enabled: null, error: null });
   const [complaintsNonce, setComplaintsNonce] = useState(0);
   useEffect(() => {
     let off = false;
-    call<{ complaints: ResidentComplaintRow[] }>("/api/resident/complaints", { loginPath: LOGIN }).then(
+    call<ResidentComplaintList>("/api/resident/complaints", { loginPath: LOGIN }).then(
       (data) => !off && setComplaints({ enabled: true, data, error: null }),
       (e) =>
         !off &&
@@ -187,7 +187,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
 
         {view === "notices" && <ResidentNotices loginPath={LOGIN} openId={noticeId} onOpen={setNoticeId} />}
         {view === "complaints" && complaints.enabled !== false && (
-          <ResidentComplaints list={complaints} loginPath={LOGIN} openId={complaintId} onOpen={setComplaintId} />
+          <ResidentComplaints list={complaints} loginPath={LOGIN} openId={complaintId} onOpen={setComplaintId} onChanged={() => setComplaintsNonce((x) => x + 1)} />
         )}
 
         {view === "home" && (<>

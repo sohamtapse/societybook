@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isoDate, uuid } from "@/lib/accounting/route-schemas";
-import { PRIORITIES, REPORTED_VIA, STATUS_ACTIONS, STATUSES } from "./complaints";
+import { PRIORITIES, REPORTED_VIA, STATUS_ACTIONS, STATUSES, VISIBILITIES } from "./complaints";
 
 const optText = (max: number) => z.string().trim().max(max).nullable().optional();
 const phone = z
@@ -27,6 +27,17 @@ export const complaintCreateBody = z
   })
   .strict();
 
+/** A complaint raised by a resident. The flat always comes from the session, never from the body. */
+export const residentComplaintBody = z
+  .object({
+    categoryId: uuid,
+    title: z.string().trim().min(3).max(200),
+    description: z.string().trim().min(3).max(4000),
+    location: optText(200),
+    visibility: z.enum(VISIBILITIES),
+  })
+  .strict();
+
 export const complaintUpdateBody = z
   .object({
     flatId: uuid.nullable().optional(),
@@ -35,7 +46,7 @@ export const complaintUpdateBody = z
     description: z.string().trim().min(3).max(4000).optional(),
     reportedByName: optText(120),
     reportedByPhone: phone,
-    reportedVia: z.enum(REPORTED_VIA).optional(),
+    reportedVia: z.enum([...REPORTED_VIA, "portal"]).optional(),
     location: optText(200),
   })
   .strict()

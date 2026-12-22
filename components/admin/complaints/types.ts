@@ -1,7 +1,9 @@
 export type Priority = "low" | "medium" | "high" | "urgent";
 export type Status = "open" | "in_progress" | "on_hold" | "resolved" | "closed";
 export type StatusAction = "start" | "hold" | "resume" | "resolve" | "close" | "reopen";
-export type ReportedVia = "staff" | "phone" | "walk_in" | "email" | "whatsapp" | "letter" | "other";
+export type ReportedVia = "staff" | "phone" | "walk_in" | "email" | "whatsapp" | "letter" | "other" | "portal";
+/** Who sees it besides its own flat: staff only, or every flat of the society. */
+export type Visibility = "staff" | "everyone";
 type Tone = "zinc" | "emerald" | "amber" | "red" | "blue" | "violet";
 
 export interface ComplaintPerms {
@@ -43,6 +45,7 @@ export interface ComplaintRow {
   reportedByName: string | null;
   assignedToUserId: string | null;
   assignedTo: string | null;
+  visibility: Visibility;
   dueDate: string | null;
   overdue: boolean;
   createdAt: string;
@@ -91,6 +94,7 @@ export interface ComplaintDetail {
   you: {
     canEdit: boolean;
     canAssign: boolean;
+    canHide: boolean;
     canChangeStatus: boolean;
     canComment: boolean;
     canAttach: boolean;
@@ -125,6 +129,7 @@ export const REPORTED_VIA_LABEL: Record<ReportedVia, string> = {
   whatsapp: "WhatsApp",
   letter: "Letter",
   other: "Other",
+  portal: "Resident portal",
 };
 
 /** Button label, whether a note is needed, and the note prompt, for each status action. */
@@ -139,6 +144,8 @@ export const ACTION_META: Record<StatusAction, { label: string; noteRequired: bo
 
 export const EVENT_LABEL: Record<string, string> = {
   created: "Complaint recorded",
+  raised: "Raised by the resident",
+  hidden: "Made visible to staff only",
   assigned: "Assigned",
   reassigned: "Reassigned",
   unassigned: "Unassigned",

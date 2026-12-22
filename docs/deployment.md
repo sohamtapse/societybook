@@ -253,7 +253,5 @@ names the problem if the ledger or tenant links are inconsistent.
 ## 9. Deferred (not in this release)
 
 - **Email and SMS notifications.** Notifications are in-app only.
-- **Residents creating complaints.** Staff record complaints; residents see their status (if the
-  society enables it). Out of the initial scope unless approved later.
 - **Fresh-install rehearsal** (section 3.1) and the **first restore rehearsal** (section 7.2) are
   still to be done on a Neon branch.

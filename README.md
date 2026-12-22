@@ -19,7 +19,7 @@ One platform hosts many societies; each society's data is isolated from every ot
 - **Expenses:** vendor bills and vendor payments.
 - **Reports:** cash and bank books, ledger, trial balance, balance sheet, income & expenditure, receivables, payables, fund statement. Each exports as PDF, Excel or CSV.
 - **Complaints, notices and in-app notifications.**
-- **Resident portal:** one login per flat, for dues, payments, receipts, notices and complaint status.
+- **Resident portal:** one login per flat, for dues, payments, receipts, notices and complaints (raised for staff only or for everyone).
 
 ## Stack
 

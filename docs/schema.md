@@ -392,7 +392,7 @@ New societies get the categories and the role from `lib/services/roles/standard.
 | Table | Purpose | Key columns & constraints |
 | --- | --- | --- |
 | `complaint_categories` | Per-society categories | `name` unique per society (case-insensitive), `is_active`, `sort_order`; never deleted, only retired |
-| `complaints` (extended) | Helpdesk tickets | `complaint_number` (1, 2, 3... per society, partial unique), `category_id` → categories `(society_id, id)`, `flat_id` (optional: common-area complaints have none), `status` ∈ open / in_progress / on_hold / resolved / closed, `priority` ∈ low / medium / high / urgent, `reported_via`, `due_date`, `resolution_notes`, `reopen_count`; cannot be deleted |
+| `complaints` (extended) | Helpdesk tickets | `complaint_number` (1, 2, 3... per society, partial unique), `category_id` → categories `(society_id, id)`, `flat_id` (optional: common-area complaints have none), `status` ∈ open / in_progress / on_hold / resolved / closed, `priority` ∈ low / medium / high / urgent, `reported_via` (`portal` = raised by a resident), `visibility` ∈ staff / everyone, `due_date`, `resolution_notes`, `reopen_count`; cannot be deleted |
 | `complaint_events` | Append-only history | `event`, `from_status`, `to_status`, `note`, `is_internal`, `actor_user_id`; cannot be changed or deleted |
 | `complaint_comments` (existing) | Comments | `is_internal`; append-only like the history |
 | `notices` (extended) | Society notices | `audience` ∈ all / owners / tenants / staff, `category`, `is_pinned`, `expires_on`, `published_at`, `archived_at`; published ⇒ `published_at` set |
@@ -419,7 +419,9 @@ New societies get the categories and the role from `lib/services/roles/standard.
 - A closed complaint is frozen: no edits, comments, files or reassignment until reopened.
 - The assignee must be active staff of the same society holding `complaints.resolve`, or a system admin.
 - The assignee, the person who recorded the complaint and the flat (when residents may see complaints) are notified. Every action is audit-logged.
-- Residents (`/api/resident/complaints`) see their own flat's complaints only while the society setting `resident_complaints_visible` is on, with public comments and public history only: no internal notes, staff names, phone numbers or files. Residents cannot create complaints (outside the initial scope).
+- Residents (`/api/resident/complaints`) see their own flat's complaints only while the society setting `resident_complaints_visible` is on, with public comments and public history only: no internal notes, staff names, phone numbers or files. They also see complaints other flats raised for everyone, with that flat's number.
+- Residents raise complaints with `POST /api/resident/complaints` (`visibility`: `staff` or `everyone`; the flat comes from the session; at most 10 per flat in 24 hours). Staff who can assign or resolve are notified, and every other flat too when it is for everyone. Its flat and origin (`reported_via` = `portal`) cannot be changed.
+- `POST /api/admin/complaints/[id]/hide` (`complaints.assign`) makes a complaint raised for everyone visible to staff and its own flat only, and removes the other flats' notifications of it. Staff cannot widen visibility.
 
 **Notices** (`lib/services/notices/notices.ts`, `/api/admin/notices`, `/api/resident/notices`):
 - `notices.manage` writes, publishes, archives and attaches files; `notices.view` reads.
@@ -450,10 +452,9 @@ New societies get the categories and the role from `lib/services/roles/standard.
 **Screens:**
 - `/admin/complaints`: list with status counts, filters, search and paging; record / edit; assign, priority and due date; status actions (a note is required to hold, resolve or reopen); comments with staff-only internal notes; files; history. A Categories tab (managed with complaints.assign).
 - `/admin/notices`: drafts, publish (with confirmation), edit (audience locked after publishing), archive, delete draft, files.
-- Notification bell in the admin top bar and the resident portal header (polls every 60 s while the tab is visible); a click opens the complaint or notice.
+- Notification bell in the admin top bar and the resident portal header (polls every 3 minutes while the tab is visible); a click opens the complaint or notice.
 - Resident portal tabs: Dues & payments, Notices, Complaints (the Complaints tab is hidden when the society turns resident complaint visibility off).
 
 **Deferred:**
 - email / SMS notifications
-- resident-created complaints
 

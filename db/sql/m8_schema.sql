@@ -26,6 +26,9 @@ ALTER TABLE complaints ADD COLUMN IF NOT EXISTS resolution_notes text;
 ALTER TABLE complaints ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reopen_count integer NOT NULL DEFAULT 0;
 ALTER TABLE complaints ADD COLUMN IF NOT EXISTS updated_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL;
+-- Who sees a complaint besides its own flat: staff only, or every flat of the society. Residents
+-- choose this when they raise one in the portal; complaints recorded by staff stay 'staff'.
+ALTER TABLE complaints ADD COLUMN IF NOT EXISTS visibility varchar(16) NOT NULL DEFAULT 'staff';
 
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'complaints_category_fk') THEN
@@ -40,9 +43,15 @@ DO $$ BEGIN
     ALTER TABLE complaints ADD CONSTRAINT complaints_priority_chk
       CHECK (priority IN ('low', 'medium', 'high', 'urgent'));
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'complaints_reported_via_chk') THEN
+  -- Replaced when it is the earlier version without 'portal' (raised by a resident).
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'complaints_reported_via_chk'
+                   AND pg_get_constraintdef(oid) LIKE '%portal%') THEN
+    ALTER TABLE complaints DROP CONSTRAINT IF EXISTS complaints_reported_via_chk;
     ALTER TABLE complaints ADD CONSTRAINT complaints_reported_via_chk
-      CHECK (reported_via IN ('staff', 'phone', 'walk_in', 'email', 'whatsapp', 'letter', 'other'));
+      CHECK (reported_via IN ('staff', 'phone', 'walk_in', 'email', 'whatsapp', 'letter', 'other', 'portal'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'complaints_visibility_chk') THEN
+    ALTER TABLE complaints ADD CONSTRAINT complaints_visibility_chk CHECK (visibility IN ('staff', 'everyone'));
   END IF;
 END $$;
 
@@ -52,6 +61,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS complaints_society_number_uq
 CREATE INDEX IF NOT EXISTS complaints_society_flat_idx ON complaints (society_id, flat_id);
 CREATE INDEX IF NOT EXISTS complaints_society_assignee_idx ON complaints (society_id, assigned_to_user_id);
 CREATE INDEX IF NOT EXISTS complaints_society_created_idx ON complaints (society_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS complaints_society_everyone_idx
+  ON complaints (society_id, created_at DESC) WHERE visibility = 'everyone';
 
 -- Resolution history: every change of status, assignment or priority.
 CREATE TABLE IF NOT EXISTS complaint_events (

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Clock, History, Lock, MessageSquare, MessageSquareWarning, Paperclip, Pencil, Trash2, Upload, UserCheck } from "lucide-react";
+import { Clock, EyeOff, History, Lock, MessageSquare, MessageSquareWarning, Paperclip, Pencil, Trash2, Upload, UserCheck } from "lucide-react";
 import { Badge, Button, ErrorBanner, Field, Modal, Spinner, fmtDate, inputCls } from "@/components/admin/accounting/ui";
 import { call, errMsg, useLoad } from "@/components/collections/shared";
 import { useToast } from "@/components/ui/toast";
@@ -88,6 +88,7 @@ export function ComplaintDetailModal({
               <Badge tone={PRIORITY_META[c.priority].tone}>{PRIORITY_META[c.priority].label} priority</Badge>
               {c.overdue && <Badge tone="red">Overdue</Badge>}
               {c.reopenCount > 0 && <Badge tone="amber">Reopened {c.reopenCount}×</Badge>}
+              {c.visibility === "everyone" && <Badge tone="violet">All residents see it</Badge>}
               {d.you.isAssignee && <Badge tone="emerald">Assigned to you</Badge>}
               {c.status === "closed" && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500">
@@ -97,7 +98,7 @@ export function ComplaintDetailModal({
             </div>
 
             {/* ------------------------------------------------------------ actions */}
-            {(d.you.canChangeStatus && d.allowedActions.length > 0) || d.you.canEdit ? (
+            {(d.you.canChangeStatus && d.allowedActions.length > 0) || d.you.canEdit || d.you.canHide ? (
               <div className="flex flex-wrap gap-2">
                 {d.you.canChangeStatus &&
                   d.allowedActions.map((a) => (
@@ -118,6 +119,24 @@ export function ComplaintDetailModal({
                 {d.you.canEdit && (
                   <Button variant="ghost" onClick={() => setEditing(true)} disabled={!!busy}>
                     <Pencil className="w-3.5 h-3.5" /> Edit details
+                  </Button>
+                )}
+                {d.you.canHide && (
+                  <Button
+                    variant="ghost"
+                    disabled={!!busy}
+                    loading={busy === "hide"}
+                    onClick={async () => {
+                      const ok = await askConfirm({
+                        title: "Hide from other residents?",
+                        message: "Only staff and the flat that raised it will see this complaint. This cannot be undone.",
+                        confirmLabel: "Hide",
+                        tone: "danger",
+                      });
+                      if (ok) await act("hide", () => call(`/api/admin/complaints/${id}/hide`, { method: "POST" }), "Hidden from other residents");
+                    }}
+                  >
+                    <EyeOff className="w-3.5 h-3.5" /> Hide from other residents
                   </Button>
                 )}
               </div>
@@ -271,6 +290,7 @@ export function ComplaintDetailModal({
       {action && c && (
         <ActionNoteModal
           action={action}
+          everyone={c.visibility === "everyone"}
           complaintNumber={c.complaintNumber}
           busy={busy === action}
           onClose={() => setAction(null)}
@@ -476,7 +496,7 @@ function Comments({ d, busy, onAdd }: { d: ComplaintDetail; busy: string | null;
             </label>
             <div className="flex items-center gap-2">
               {linkedToFlat && !internal && (
-                <span className="text-[10px] text-zinc-400">The flat can see this comment if complaints are shown in the resident portal.</span>
+                <span className="text-[10px] text-zinc-400">{d.complaint.visibility === "everyone" ? "All residents" : "The flat"} can see this comment if complaints are shown in the resident portal.</span>
               )}
               <Button type="submit" variant="secondary" loading={busy === "comment"} disabled={!body.trim() || !!busy}>
                 Add comment
@@ -493,12 +513,14 @@ function Comments({ d, busy, onAdd }: { d: ComplaintDetail; busy: string | null;
 
 function ActionNoteModal({
   action,
+  everyone,
   complaintNumber,
   busy,
   onClose,
   onSubmit,
 }: {
   action: StatusAction;
+  everyone: boolean;
   complaintNumber: number;
   busy: boolean;
   onClose: () => void;
@@ -519,7 +541,7 @@ function ActionNoteModal({
         }}
       >
         <ErrorBanner message={error} />
-        <Field label={meta.prompt} hint={action === "resolve" ? "The flat sees this note if complaints are shown in the resident portal." : undefined}>
+        <Field label={meta.prompt} hint={everyone ? "All residents can see this note." : action === "resolve" ? "The flat sees this note if complaints are shown in the resident portal." : undefined}>
           <textarea className={`${inputCls} min-h-24`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={4000} autoFocus />
         </Field>
         <div className="flex justify-end gap-2">
