@@ -11,6 +11,7 @@ import {
   flatOccupancies,
   societies,
   societyLimits,
+  unitTypes,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { provisionFlatPortalAccount } from "@/lib/services/provisioning";
@@ -23,6 +24,8 @@ interface ParsedFlatRow {
   flatNumber: string;
   floorNumber?: number;
   areaSqFt?: string;
+  /** Unit type code or name (e.g. 2BHK, Shop - Small); must exist in the society. */
+  unitType?: string;
   ownerName?: string;
   ownerPhone?: string;
   ownerEmail?: string;
@@ -42,6 +45,7 @@ export async function GET(request: NextRequest) {
         "Flat Number": "101",
         "Floor Number": 1,
         "Area (Sq Ft)": 850,
+        "Unit Type": "2BHK",
         "Owner Full Name": "Rajesh Sharma",
         "Owner Phone": "9876543210",
         "Owner Email": "rajesh.sharma@example.com",
@@ -52,6 +56,7 @@ export async function GET(request: NextRequest) {
         "Flat Number": "102",
         "Floor Number": 1,
         "Area (Sq Ft)": 950,
+        "Unit Type": "2BHK",
         "Owner Full Name": "Pooja Patil",
         "Owner Phone": "9876543211",
         "Owner Email": "pooja.patil@example.com",
@@ -62,6 +67,7 @@ export async function GET(request: NextRequest) {
         "Flat Number": "201",
         "Floor Number": 2,
         "Area (Sq Ft)": 1100,
+        "Unit Type": "3BHK",
         "Owner Full Name": "Amit Verma",
         "Owner Phone": "9876543212",
         "Owner Email": "amit.verma@example.com",
@@ -147,6 +153,7 @@ export async function POST(request: NextRequest) {
         const rawWing = findVal(["wing", "wing code", "wing_code", "wing name"]);
         const rawFloor = findVal(["floor number", "floor", "floor_number", "floor no"]);
         const rawArea = findVal(["area (sq ft)", "area", "area_sq_ft", "sqft", "area sq ft"]);
+        const rawUnitType = findVal(["unit type", "unit_type", "flat type", "type", "bhk", "configuration"]);
         const rawName = findVal(["owner full name", "owner name", "owner", "full name", "name"]);
         const rawPhone = findVal(["owner phone", "phone", "owner_phone", "mobile", "contact"]);
         const rawEmail = findVal(["owner email", "email", "owner_email"]);
@@ -157,6 +164,7 @@ export async function POST(request: NextRequest) {
           wingCode: rawWing ? String(rawWing).trim().toUpperCase() : undefined,
           floorNumber: rawFloor ? parseInt(String(rawFloor), 10) : undefined,
           areaSqFt: rawArea ? String(rawArea).trim() : undefined,
+          unitType: rawUnitType ? String(rawUnitType).trim() : undefined,
           ownerName: rawName ? String(rawName).trim() : undefined,
           ownerPhone: rawPhone ? String(rawPhone).trim() : undefined,
           ownerEmail: rawEmail ? String(rawEmail).trim().toLowerCase() : undefined,
@@ -191,6 +199,33 @@ export async function POST(request: NextRequest) {
         );
       }
       seenFlats.add(dedupeKey);
+    }
+
+    // Unit types: matched by code or name (case-insensitive) against the society's active types.
+    const typeRows = await db
+      .select({ id: unitTypes.id, code: unitTypes.code, name: unitTypes.name })
+      .from(unitTypes)
+      .where(and(eq(unitTypes.societyId, staff.societyId), eq(unitTypes.isActive, true)));
+    const typeByKey = new Map<string, string>();
+    for (const t of typeRows) {
+      typeByKey.set(t.code.trim().toLowerCase(), t.id);
+      typeByKey.set(t.name.trim().toLowerCase(), t.id);
+    }
+    const unitTypeIds: Array<string | null> = [];
+    for (let i = 0; i < rowsToProcess.length; i++) {
+      const raw = rowsToProcess[i].unitType ? String(rowsToProcess[i].unitType).trim() : "";
+      if (!raw) {
+        unitTypeIds.push(null);
+        continue;
+      }
+      const id = typeByKey.get(raw.toLowerCase());
+      if (!id) {
+        return Response.json(
+          { error: `Row ${i + 1}: unit type "${raw}" does not exist. Add it under Maintenance > Unit types first, or leave the column empty.` },
+          { status: 400 }
+        );
+      }
+      unitTypeIds.push(id);
     }
 
     // 1. Fetch society record and subscription quota
@@ -245,7 +280,7 @@ export async function POST(request: NextRequest) {
         temporaryPassword: string;
       }> = [];
 
-      for (const row of rowsToProcess) {
+      for (const [rowIndex, row] of rowsToProcess.entries()) {
         // Resolve or create building (default to "Main Building" if unspecified)
         const bName = row.buildingName?.trim() || "Main Building";
         let bldgId: string;
@@ -342,6 +377,7 @@ export async function POST(request: NextRequest) {
             wingId,
             floorNumber: row.floorNumber ?? null,
             areaSqFt: row.areaSqFt ?? null,
+            unitTypeId: unitTypeIds[rowIndex],
             status: isOccupied ? "occupied" : "vacant",
           })
           .returning();

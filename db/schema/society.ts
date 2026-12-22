@@ -99,6 +99,34 @@ export const wings = pgTable(
   ]
 );
 
+/**
+ * Society-defined unit types (1BHK, 2BHK, Shop - Small, ...). A maintenance head charged
+ * "per unit type" takes each unit's amount from its type's rate (maintenance_head_rates).
+ * `usage` groups types as residential or commercial; flats.flat_type follows it (DB trigger).
+ */
+export const unitTypes = pgTable(
+  "unit_types",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    code: varchar("code", { length: 32 }).notNull(),
+    name: varchar("name", { length: 64 }).notNull(),
+    usage: varchar("usage", { length: 16 }).notNull().default("residential"), // residential | commercial
+    displayOrder: integer("display_order").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("unit_types_society_id_id_uq").on(table.societyId, table.id),
+    unique("unit_types_society_code_uq").on(table.societyId, table.code),
+    check("unit_types_usage_chk", sql`${table.usage} IN ('residential','commercial')`),
+    check("unit_types_name_chk", sql`length(btrim(${table.name})) >= 1`),
+  ]
+);
+
 export const flats = pgTable(
   "flats",
   {
@@ -112,6 +140,8 @@ export const flats = pgTable(
     floorNumber: integer("floor_number"),
     areaSqFt: numeric("area_sq_ft", { precision: 10, scale: 2 }),
     flatType: varchar("flat_type", { length: 32 }).default("residential"), // residential | commercial
+    /** Unit type (1BHK, Shop - Small, ...); used by heads charged per unit type. */
+    unitTypeId: uuid("unit_type_id"),
     status: varchar("status", { length: 32 }).notNull().default("occupied"), // occupied | vacant | under_renovation
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -135,6 +165,12 @@ export const flats = pgTable(
       table.flatNumber
     ),
     index("flats_society_idx").on(table.societyId),
+    foreignKey({
+      columns: [table.societyId, table.unitTypeId],
+      foreignColumns: [unitTypes.societyId, unitTypes.id],
+      name: "flats_unit_type_fk",
+    }).onDelete("no action"),
+    index("flats_society_unit_type_idx").on(table.societyId, table.unitTypeId),
     check("flats_area_positive_chk", sql`${table.areaSqFt} IS NULL OR ${table.areaSqFt} > 0`),
   ]
 );

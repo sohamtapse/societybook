@@ -6,6 +6,7 @@ import {
   maintenanceBillingRuns,
   maintenanceDemandItems,
   maintenanceDemands,
+  maintenanceHeadRates,
   maintenanceHeads,
   paymentAllocations,
   payments,
@@ -29,14 +30,25 @@ import {
   type FlatLabel,
 } from "./common";
 import { applyAdvancesForFlatInTx } from "./payments";
+import { listHeadRates, replaceHeadRates, type TypeRateInput } from "./unit-types";
+import { normalHeadAmount, type CalculationMethod } from "./head-amount";
+import { loadOverrides } from "./unit-overrides";
 
 // =============================================================================================
 // Maintenance heads
 // =============================================================================================
 
-export type CalculationMethod = "fixed_per_flat" | "per_sqft";
+export type { CalculationMethod } from "./head-amount";
+/** How a bill line was worked out: the head's method, or a special amount set for that unit. */
+export type LineMethod = CalculationMethod | "unit_override";
 
+/** Heads with, for heads charged per unit type, their rate per type (rate null = not charged). */
 export async function listHeads(societyId: string) {
+  const [heads, rates] = await Promise.all([listHeadRows(societyId), listHeadRates(societyId)]);
+  return heads.map((h) => ({ ...h, typeRates: rates.get(h.id) ?? [] }));
+}
+
+function listHeadRows(societyId: string) {
   return db
     .select({
       id: maintenanceHeads.id,
@@ -121,6 +133,8 @@ export interface HeadInput {
   accountId?: string | null;
   fundId?: string | null;
   displayOrder?: number;
+  /** Per-unit-type rates (replaces the head's whole list when given). */
+  typeRates?: TypeRateInput[];
 }
 
 function parseRate(v: string | number): string {
@@ -132,20 +146,23 @@ function parseRate(v: string | number): string {
 export async function createHead(societyId: string, input: HeadInput) {
   const target = await resolveHeadTarget(db, societyId, input.accountId, input.fundId);
   try {
-    const [h] = await db
-      .insert(maintenanceHeads)
-      .values({
-        societyId,
-        code: input.code.trim().toUpperCase(),
-        name: input.name.trim(),
-        calculationMethod: input.calculationMethod,
-        defaultRate: parseRate(input.defaultRate),
-        incomeAccountId: target.accountId,
-        fundId: target.fundId,
-        displayOrder: input.displayOrder ?? 0,
-      })
-      .returning();
-    return h;
+    return await db.transaction(async (tx) => {
+      const [h] = await tx
+        .insert(maintenanceHeads)
+        .values({
+          societyId,
+          code: input.code.trim().toUpperCase(),
+          name: input.name.trim(),
+          calculationMethod: input.calculationMethod,
+          defaultRate: parseRate(input.defaultRate),
+          incomeAccountId: target.accountId,
+          fundId: target.fundId,
+          displayOrder: input.displayOrder ?? 0,
+        })
+        .returning();
+      if (input.typeRates) await replaceHeadRates(tx, societyId, h.id, input.typeRates);
+      return h;
+    });
   } catch (e) {
     if (isUniqueViolation(e, "maintenance_heads_society_code_uq")) {
       throw new AccountingError("A head with this code already exists", "DUPLICATE", 409);
@@ -183,12 +200,15 @@ export async function updateHead(
     set.fundId = t.fundId;
   }
   try {
-    const [u] = await db
-      .update(maintenanceHeads)
-      .set(set)
-      .where(and(eq(maintenanceHeads.societyId, societyId), eq(maintenanceHeads.id, headId)))
-      .returning();
-    return u;
+    return await db.transaction(async (tx) => {
+      const [u] = await tx
+        .update(maintenanceHeads)
+        .set(set)
+        .where(and(eq(maintenanceHeads.societyId, societyId), eq(maintenanceHeads.id, headId)))
+        .returning();
+      if (patch.typeRates) await replaceHeadRates(tx, societyId, headId, patch.typeRates);
+      return u;
+    });
   } catch (e) {
     if (isUniqueViolation(e, "maintenance_heads_society_code_uq")) {
       throw new AccountingError("A head with this code already exists", "DUPLICATE", 409);
@@ -231,7 +251,22 @@ export type BillType = "regular" | "supplementary";
 export interface PlannedBill {
   flatId: string;
   flatLabel: string;
-  items: Array<{ headId: string; name: string; amount: string; accountId: string; fundId: string | null }>;
+  /** Unit type at planning time (null when not set). */
+  unitTypeName: string | null;
+  /** Residential or commercial at planning time (kept on the bill, for reports). */
+  unitUsage: "residential" | "commercial";
+  items: Array<{
+    headId: string;
+    name: string;
+    amount: string;
+    accountId: string;
+    fundId: string | null;
+    /** How the line was worked out (kept on the bill line). */
+    method: LineMethod;
+    rate: string;
+    quantity: string | null;
+    unitTypeName: string | null;
+  }>;
   principal: string;
   overduePrincipal: string;
   interest: string;
@@ -308,6 +343,26 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   if (input.headIds?.length && heads.length !== new Set(input.headIds).size) {
     throw new AccountingError("Some selected heads are missing or inactive", "INVALID_HEAD", 422);
   }
+  // Per-unit-type rates: head -> type -> rate (null = not charged for that type).
+  const typeRates = new Map<string, Map<string, string | null>>();
+  if (heads.some((h) => h.calculationMethod === "per_unit_type")) {
+    const rows = await conn
+      .select({
+        headId: maintenanceHeadRates.headId,
+        unitTypeId: maintenanceHeadRates.unitTypeId,
+        isApplicable: maintenanceHeadRates.isApplicable,
+        rate: maintenanceHeadRates.rate,
+      })
+      .from(maintenanceHeadRates)
+      .where(eq(maintenanceHeadRates.societyId, societyId));
+    for (const r of rows) {
+      if (!typeRates.has(r.headId)) typeRates.set(r.headId, new Map());
+      typeRates.get(r.headId)!.set(r.unitTypeId, r.isApplicable ? r.rate : null);
+    }
+  }
+
+  // Special amounts for single units (head|flat -> amount); they replace the head's normal amount.
+  const overrides = await loadOverrides(conn, societyId);
 
   const flats: FlatLabel[] = await getFlatLabels(conn, societyId, input.flatIds?.length ? input.flatIds : undefined);
   if (input.flatIds?.length && flats.length !== new Set(input.flatIds).size) {
@@ -376,24 +431,48 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
       continue;
     }
     const items: PlannedBill["items"] = [];
-    let missingArea: string | null = null;
+    let problem: string | null = null;
     for (const h of heads) {
-      let amt: Decimal;
-      if (h.calculationMethod === "per_sqft") {
-        if (!f.areaSqFt || money(f.areaSqFt).lte(0)) {
-          missingArea = h.name;
-          break;
+      const special = overrides.get(`${h.id}|${f.id}`);
+      if (special !== undefined) {
+        // A special amount replaces the head's normal amount (0 = not charged to this unit).
+        if (money(special).gt(0)) {
+          items.push({
+            headId: h.id,
+            name: h.name,
+            amount: fmt(money(special)),
+            accountId: h.incomeAccountId,
+            fundId: h.fundId,
+            method: "unit_override",
+            rate: fmt(money(special)),
+            quantity: null,
+            unitTypeName: f.unitTypeName,
+          });
         }
-        amt = money(h.defaultRate).times(money(f.areaSqFt)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-      } else {
-        amt = money(h.defaultRate);
+        continue;
       }
-      if (amt.gt(0)) {
-        items.push({ headId: h.id, name: h.name, amount: fmt(amt), accountId: h.incomeAccountId, fundId: h.fundId });
+      const normal = normalHeadAmount(h, f, typeRates.get(h.id));
+      if (normal.kind === "problem") {
+        problem = normal.reason;
+        break;
+      }
+      if (normal.kind === "not_charged") continue;
+      if (money(normal.amount).gt(0)) {
+        items.push({
+          headId: h.id,
+          name: h.name,
+          amount: normal.amount,
+          accountId: h.incomeAccountId,
+          fundId: h.fundId,
+          method: normal.method,
+          rate: normal.rate,
+          quantity: normal.quantity,
+          unitTypeName: normal.method === "per_unit_type" ? f.unitTypeName : null,
+        });
       }
     }
-    if (missingArea) {
-      skipped.push({ flatId: f.id, flatLabel: f.label, reason: `Flat area is not set (needed for "${missingArea}")` });
+    if (problem) {
+      skipped.push({ flatId: f.id, flatLabel: f.label, reason: problem });
       continue;
     }
     const principal = items.reduce((s, it) => s.plus(money(it.amount)), ZERO);
@@ -411,6 +490,8 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     bills.push({
       flatId: f.id,
       flatLabel: f.label,
+      unitTypeName: f.unitTypeName,
+      unitUsage: f.unitUsage === "commercial" ? "commercial" : "residential",
       items,
       principal: fmt(principal),
       overduePrincipal: fmt(overdue.gt(0) ? overdue : ZERO),
@@ -560,6 +641,7 @@ export async function generateBills(input: GenerateInput) {
             status: "posted",
             demandType: billType,
             extraReason: reason,
+            unitUsage: b.unitUsage,
             billingRunId: run.id,
             journalEntryId: entry.id,
             createdByUserId: input.userId,
@@ -576,6 +658,10 @@ export async function generateBills(input: GenerateInput) {
           amount: it.amount,
           accountId: it.accountId,
           fundId: it.fundId,
+          calculationMethod: it.method,
+          rate: it.rate,
+          quantity: it.quantity,
+          unitTypeName: it.unitTypeName,
         }))
       );
       if (itemRows.length) await tx.insert(maintenanceDemandItems).values(itemRows);
@@ -724,6 +810,10 @@ export async function getDemandDetail(societyId: string, demandId: string, flatI
         headId: maintenanceDemandItems.headId,
         description: maintenanceDemandItems.description,
         amount: maintenanceDemandItems.amount,
+        calculationMethod: maintenanceDemandItems.calculationMethod,
+        rate: maintenanceDemandItems.rate,
+        quantity: maintenanceDemandItems.quantity,
+        unitTypeName: maintenanceDemandItems.unitTypeName,
       })
       .from(maintenanceDemandItems)
       .where(and(eq(maintenanceDemandItems.societyId, societyId), eq(maintenanceDemandItems.demandId, demandId))),

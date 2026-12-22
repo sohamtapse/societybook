@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { FileStack, Layers, LayoutGrid, Sparkles } from "lucide-react";
+import { BadgePercent, FileStack, Home, Layers, LayoutGrid, Sparkles } from "lucide-react";
 import { OverviewPanel } from "./OverviewPanel";
 import { BillsPanel } from "./BillsPanel";
 import { GeneratePanel } from "./GeneratePanel";
 import { HeadsPanel } from "./HeadsPanel";
+import { UnitTypesPanel } from "./UnitTypesPanel";
+import { SpecialAmountsPanel } from "./SpecialAmountsPanel";
 
 export interface FlatOpt {
   id: string;
@@ -50,6 +52,8 @@ const TABS = [
   { id: "bills", label: "Bills", icon: FileStack },
   { id: "generate", label: "Generate bills", icon: Sparkles },
   { id: "heads", label: "Charge heads", icon: Layers },
+  { id: "unit-types", label: "Unit types", icon: Home },
+  { id: "special-amounts", label: "Special amounts", icon: BadgePercent },
 ] as const;
 export type MaintTab = (typeof TABS)[number]["id"];
 const isTab = (v: string): v is MaintTab => TABS.some((t) => t.id === v);
@@ -140,6 +144,8 @@ export function MaintenanceClient({
           {active === "bills" && <BillsPanel key={JSON.stringify(billsFilter)} {...props} initialFilter={billsFilter} />}
           {active === "generate" && <GeneratePanel {...props} defaultInterestRate={defaultInterestRate} />}
           {active === "heads" && <HeadsPanel {...props} headAccounts={headAccounts} funds={funds} />}
+          {active === "unit-types" && <UnitTypesPanel {...props} />}
+          {active === "special-amounts" && <SpecialAmountsPanel {...props} />}
         </>
       )}
     </div>

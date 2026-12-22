@@ -298,6 +298,7 @@ export async function renderPdf(doc: ReportDocument): Promise<Uint8Array> {
         alignment: isNum(c) ? "right" : "left",
         bold: strong,
         color: r.style === "muted" ? "#71717A" : undefined,
+        italics: r.style === "muted" || undefined,
         fillColor: grand ? "#E4E4E7" : r.style === "total" ? "#F4F4F5" : undefined,
         margin: ci === 0 && r.indent ? [r.indent * 8, 0, 0, 0] : undefined,
         noWrap: isNum(c),

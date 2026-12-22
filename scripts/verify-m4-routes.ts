@@ -751,6 +751,183 @@ async function main() {
     err = await pgErr(copy("other", "Some reason"));
     check("DB: unknown bill type is refused", err.includes("maintenance_demands_type_chk"), err);
 
+    // ------------------------------------------------------------ 17c. unit types (1BHK / 2BHK / Shop)
+    console.log("\n[17c] Unit types and billing per unit type");
+    const UT = `${M}/unit-types`;
+    for (const [m, p] of [
+      ["GET", UT], ["POST", UT], ["PATCH", `${UT}/${UUID0}`], ["DELETE", `${UT}/${UUID0}`], ["POST", `${UT}/assign`],
+    ] as Array<[string, string]>) {
+      const a = await anon.req(m, p, m === "GET" || m === "DELETE" ? undefined : {});
+      const r = await r1.req(m, p, m === "GET" || m === "DELETE" ? undefined : {});
+      check(`${m.padEnd(6)} ${p.replace(UUID0, ":id")} anon 401 / resident 403`, a.status === 401 && r.status === 403, [a.status, r.status]);
+    }
+    check("viewer can list unit types", (await cViewer.get(UT)).status === 200);
+    check("viewer cannot add a unit type -> 403", (await cViewer.post(UT, { code: "V", name: "V", usage: "residential" })).status === 403);
+    check("viewer cannot assign unit types -> 403", (await cViewer.post(`${UT}/assign`, { flatIds: [f1.id], unitTypeId: null })).status === 403);
+    let u = await cA.post(UT, { code: "2bhk", name: "2 BHK", usage: "residential" });
+    check("admin adds 2BHK (code upper-cased)", u.status === 201 && u.body.unitType.code === "2BHK", u.body);
+    const t2 = u.body.unitType.id as string;
+    u = await cA.post(UT, { code: "SHOP-S", name: "Shop - Small", usage: "commercial" });
+    check("admin adds Shop - Small (commercial)", u.status === 201 && u.body.unitType.usage === "commercial", u.body);
+    const tShop = u.body.unitType.id as string;
+    check("duplicate code -> 409", (await cA.post(UT, { code: "2BHK", name: "again", usage: "residential" })).status === 409);
+    check("bad code -> 400", (await cA.post(UT, { code: "2 BHK!", name: "x", usage: "residential" })).status === 400);
+    check("unknown usage -> 400", (await cA.post(UT, { code: "X1", name: "x", usage: "industrial" })).status === 400);
+    u = await cB.post(UT, { code: "2BHK", name: "B 2BHK", usage: "residential" });
+    check("society B may use the same code", u.status === 201, u.body);
+    const tB = u.body.unitType.id as string;
+    let lst = await cB.get(UT);
+    check("B lists only its own types and units", lst.body.unitTypes.length === 1 && lst.body.units.every((x: Json) => x.id === fb.id), lst.body);
+    check("B cannot edit A's type -> 404", (await cB.patch(`${UT}/${t2}`, { name: "hijack" })).status === 404);
+    check("B cannot delete A's type -> 404", (await cB.del(`${UT}/${t2}`)).status === 404);
+    u = await cB.post(`${UT}/assign`, { flatIds: [f1.id], unitTypeId: tB });
+    check("B cannot set a type on A's unit -> 422", u.status === 422 && u.body.code === "INVALID_FLAT", u.body);
+    u = await cB.post(`${UT}/assign`, { flatIds: [fb.id], unitTypeId: t2 });
+    check("B cannot use A's type -> 404", u.status === 404, u.body);
+    u = await cA.post(`${UT}/assign`, { flatIds: [f1.id], unitTypeId: t2 });
+    check("A sets 2BHK on flat 101", u.status === 200 && u.body.updated === 1, u.body);
+    u = await cA.post(`${UT}/assign`, { flatIds: [f2.id], unitTypeId: tShop });
+    check("A sets Shop - Small on 102", u.status === 200 && u.body.updated === 1, u.body);
+    u = await cA.post(`${UT}/assign`, { flatIds: [f1.id, fb.id], unitTypeId: tShop });
+    check("a list with another society's unit is refused as a whole -> 422", u.status === 422, u.body);
+    lst = await cA.get(UT);
+    const unitOf = (id: string) => lst.body.units.find((x: Json) => x.id === id);
+    check("101 is still 2BHK (nothing half-applied)", unitOf(f1.id)?.unitTypeId === t2, unitOf(f1.id));
+    check("unit counts per type", lst.body.unitTypes.find((x: Json) => x.id === t2).unitCount === 1 && lst.body.unitTypes.find((x: Json) => x.id === tShop).unitCount === 1, lst.body.unitTypes);
+    const fl = await cA.get("/api/admin/flats");
+    const fl2 = fl.body.flats?.find((x: Json) => x.id === f2.id);
+    check("flats list shows the type; a shop is commercial", fl.status === 200 && fl2?.unitTypeName === "Shop - Small" && fl2?.flatType === "commercial", fl2);
+
+    let hd = await cA.post(`${M}/heads`, {
+      code: "UMAINT", name: "Maintenance by type", calculationMethod: "per_unit_type", defaultRate: "0",
+      typeRates: [{ unitTypeId: t2, rate: "2500" }, { unitTypeId: tShop, rate: "4000" }],
+    });
+    check("head charged per unit type, with rates", hd.status === 201 && hd.body.head.calculationMethod === "per_unit_type", hd.body);
+    const uHead = hd.body.head.id as string;
+    const headsNow = await cA.get(`${M}/heads`);
+    const uh = headsNow.body.heads.find((h: Json) => h.id === uHead);
+    check("heads list returns the per-type rates", uh?.typeRates?.length === 2 && uh.typeRates.some((r: Json) => r.unitTypeId === tShop && r.rate === "4000.00"), uh);
+    hd = await cA.patch(`${M}/heads/${uHead}`, { typeRates: [{ unitTypeId: t2, rate: "-1" }] });
+    check("negative rate -> 400 INVALID_RATE", hd.status === 400 && hd.body.code === "INVALID_RATE", hd.body);
+    hd = await cA.patch(`${M}/heads/${uHead}`, { typeRates: [{ unitTypeId: tB, rate: "1" }] });
+    check("another society's type in rates -> 422", hd.status === 422 && hd.body.code === "INVALID_UNIT_TYPE", hd.body);
+    hd = await cA.post(`${M}/heads`, { code: "UBAD", name: "x", calculationMethod: "per_bhk", defaultRate: "0" });
+    check("unknown calculation method -> 400", hd.status === 400, hd.body);
+    check("B cannot change A's head -> 404", (await cB.patch(`${M}/heads/${uHead}`, { typeRates: [] })).status === 404);
+
+    const byType = { billingYear: 2026, billingMonth: 12, billDate: "2026-12-20", dueDate: "2026-12-31", billType: "supplementary", headIds: [uHead], reason: "Maintenance by unit type", flatIds: [f1.id, f2.id, f3.id] };
+    let pv = await cA.post(`${M}/demands/preview`, byType);
+    const utB1 = pv.body.plan?.bills.find((b: Json) => b.flatId === f1.id);
+    const utB2 = pv.body.plan?.bills.find((b: Json) => b.flatId === f2.id);
+    check("preview: 2BHK billed 2,500 and shop 4,000", pv.status === 200 && utB1?.total === "2500.00" && utB2?.total === "4000.00" && utB1.unitTypeName === "2 BHK", pv.body);
+    const sk3 = pv.body.plan?.skipped.find((s: Json) => s.flatId === f3.id);
+    check("preview: a unit without a type is skipped with the reason", sk3?.reason === 'Unit type is not set (needed for "Maintenance by type")', pv.body.plan?.skipped);
+    hd = await cA.patch(`${M}/heads/${uHead}`, { typeRates: [{ unitTypeId: t2, rate: "2500" }, { unitTypeId: tShop, rate: null }] });
+    check("a type can be set to 'not charged'", hd.status === 200, hd.body);
+    pv = await cA.post(`${M}/demands/preview`, { ...byType, flatIds: [f2.id] });
+    check("a shop with 'not charged' gets nothing to bill", pv.status === 200 && pv.body.plan.bills.length === 0 && /Nothing to bill/.test(pv.body.plan.skipped[0]?.reason ?? ""), pv.body.plan);
+    hd = await cA.patch(`${M}/heads/${uHead}`, { typeRates: [{ unitTypeId: t2, rate: "2500" }, { unitTypeId: tShop, rate: "4000" }] });
+    const utGen = await cA.post(`${M}/demands`, byType, { "Idempotency-Key": `bytype-${stamp}` });
+    check("generate bills by unit type", utGen.status === 201 || utGen.status === 200, utGen.body);
+    const byTypeBills = (await cA.get(`${M}/demands?billingYear=2026&billingMonth=12&flatId=${f1.id}`)).body.demands as Json[];
+    const typeBill = byTypeBills.find((d) => d.extraReason === "Maintenance by unit type");
+    const utDet = typeBill ? await cA.get(`${M}/demands/${typeBill.id}`) : { status: 0, body: {} as Json };
+    const line = utDet.body.items?.[0];
+    check("bill detail keeps how the line was worked out", utDet.status === 200 && line?.calculationMethod === "per_unit_type" && line.rate === "2500.00" && line.unitTypeName === "2 BHK", utDet.body.items);
+    u = await cA.post(`${UT}/assign`, { flatIds: [f1.id], unitTypeId: tShop });
+    const utDet2 = await cA.get(`${M}/demands/${typeBill?.id}`);
+    check("changing the unit's type later does not change the issued bill", utDet2.body.demand?.totalAmount === "2500.00" && utDet2.body.items?.[0]?.unitTypeName === "2 BHK", utDet2.body);
+    await cA.post(`${UT}/assign`, { flatIds: [f1.id], unitTypeId: t2 });
+    check("B cannot open A's bill", (await cB.get(`${M}/demands/${typeBill?.id}`)).status === 404);
+
+    check("a type in use cannot be deleted -> 409 IN_USE", (await cA.del(`${UT}/${t2}`)).body.code === "IN_USE");
+    u = await cA.post(UT, { code: "TMP", name: "Temporary", usage: "residential" });
+    check("an unused type can be deleted", (await cA.del(`${UT}/${u.body.unitType.id}`)).status === 200);
+    u = await cA.patch(`${UT}/${tShop}`, { isActive: false });
+    check("a type can be made inactive", u.status === 200 && u.body.unitType.isActive === false, u.body);
+    u = await cA.post(`${UT}/assign`, { flatIds: [f3.id], unitTypeId: tShop });
+    check("an inactive type cannot be given to units -> 422", u.status === 422 && u.body.code === "INACTIVE", u.body);
+    await cA.patch(`${UT}/${tShop}`, { isActive: true });
+
+    let imp = await cA.post("/api/admin/flats/import", { rows: [{ flatNumber: `IMP${String(stamp).slice(-4)}`, unitType: "NOPE" }] });
+    check("flats import: unknown unit type -> 400 naming the row", imp.status === 400 && /unit type "NOPE"/.test(imp.body.error ?? ""), imp.body);
+    imp = await cA.post("/api/admin/flats/import", { rows: [{ flatNumber: `IMP${String(stamp).slice(-4)}`, unitType: "shop - small" }] });
+    check("flats import: unit type matched by name (any case)", imp.status === 200 || imp.status === 201, imp.body);
+    const impFlat = (await cA.get(UT)).body.units.find((x: Json) => String(x.label).startsWith(`IMP${String(stamp).slice(-4)}`));
+    check("imported unit has the type", impFlat?.unitTypeId === tShop, impFlat);
+    const nf = await cA.post("/api/admin/flats", { flatNumber: `N${String(stamp).slice(-4)}`, unitTypeId: tB });
+    check("adding a flat with another society's type -> 400", nf.status === 400, nf.body);
+
+    err = await pgErr(sql`UPDATE flats SET unit_type_id = ${tB} WHERE id = ${f1.id}`);
+    check("DB: a unit cannot point at another society's type", err.includes("flats_unit_type_fk"), err);
+    err = await pgErr(sql`DELETE FROM unit_types WHERE id = ${t2}`);
+    check("DB: a type in use cannot be deleted", err.includes("flats_unit_type_fk"), err);
+    err = await pgErr(sql`INSERT INTO maintenance_head_rates (society_id, head_id, unit_type_id, is_applicable, rate) VALUES (${socA.id}, ${uHead}, ${t2}, true, NULL)`);
+    check("DB: an applicable rate needs an amount", err.includes("maintenance_head_rates_rate_chk") || err.includes("maintenance_head_rates_head_type_uq"), err);
+    err = await pgErr(sql`UPDATE maintenance_demand_items SET rate = 1 WHERE demand_id = ${typeBill?.id ?? UUID0}`);
+    check("DB: bill lines (with their rate) stay immutable", typeBill ? err.includes("immutable") : false, err);
+
+    console.log("\n[17d] Special amount for a single unit");
+    const SA = `${M}/special-amounts`;
+    for (const [m, p] of [["GET", SA], ["PUT", SA], ["DELETE", `${SA}/${UUID0}`]] as Array<[string, string]>) {
+      const a = await anon.req(m, p, m === "PUT" ? {} : undefined);
+      const r = await r1.req(m, p, m === "PUT" ? {} : undefined);
+      check(`${m.padEnd(6)} ${p.replace(UUID0, ":id")} anon 401 / resident 403`, a.status === 401 && r.status === 403, [a.status, r.status]);
+    }
+    check("viewer can list special amounts", (await cViewer.get(SA)).status === 200);
+    const saBody = { headId: uHead, flatId: f1.id, amount: "2200", reason: "Committee resolution 7" };
+    check("viewer cannot set a special amount -> 403", (await cViewer.put(SA, saBody)).status === 403);
+    let sa = await cA.put(SA, { ...saBody, reason: "x" });
+    check("reason too short -> 400", sa.status === 400, sa.body);
+    sa = await cA.put(SA, { ...saBody, amount: "-5" });
+    check("negative amount -> 400", sa.status === 400 && sa.body.code === "INVALID_AMOUNT", sa.body);
+    sa = await cA.put(SA, { ...saBody, flatId: fb.id });
+    check("another society's unit -> 422 INVALID_FLAT", sa.status === 422 && sa.body.code === "INVALID_FLAT", sa.body);
+    sa = await cB.put(SA, { ...saBody, flatId: fb.id });
+    check("B cannot use A's head -> 422 INVALID_HEAD", sa.status === 422 && sa.body.code === "INVALID_HEAD", sa.body);
+    sa = await cA.put(SA, saBody);
+    check("admin sets 101's special amount -> 201", sa.status === 201 && sa.body.override.amount === "2200.00", sa.body);
+    const saId = sa.body.override?.id as string;
+    sa = await cA.put(SA, { ...saBody, amount: "2100" });
+    check("setting it again replaces it -> 200, same id", sa.status === 200 && sa.body.override.id === saId && sa.body.override.amount === "2100.00", sa.body);
+    sa = await cA.put(SA, { headId: uHead, flatId: f3.id, amount: "1000", reason: "No type yet; committee fixed 1000" });
+    check("special amount for a unit without a type", sa.status === 201, sa.body);
+    const saF3 = sa.body.override?.id as string;
+    let saList = await cA.get(SA);
+    const sa101 = saList.body.overrides?.find((o: Json) => o.id === saId);
+    check("list shows the normal amount next to the special one", saList.status === 200 && sa101?.normalAmount === "2500.00" && sa101?.amount === "2100.00" && sa101?.reason === "Committee resolution 7", sa101);
+    check("list offers units and heads", saList.body.units?.some((x: Json) => x.id === f1.id) && saList.body.heads?.some((x: Json) => x.id === uHead), Object.keys(saList.body));
+    saList = await cB.get(SA);
+    check("B sees none of A's special amounts or units", saList.status === 200 && saList.body.overrides.length === 0 && saList.body.units.every((x: Json) => x.id === fb.id), saList.body);
+    check("B cannot remove A's special amount -> 404", (await cB.del(`${SA}/${saId}`)).status === 404);
+
+    const saRun = { ...byType, reason: "Special amounts check", flatIds: [f1.id, f2.id, f3.id] };
+    pv = await cA.post(`${M}/demands/preview`, saRun);
+    const pv1 = pv.body.plan?.bills.find((b: Json) => b.flatId === f1.id);
+    const pv3 = pv.body.plan?.bills.find((b: Json) => b.flatId === f3.id);
+    const pv2 = pv.body.plan?.bills.find((b: Json) => b.flatId === f2.id);
+    check("preview: 101 billed its special 2,100 (marked special)", pv1?.total === "2100.00" && pv1.items[0]?.method === "unit_override", pv1);
+    check("preview: the unit without a type is billed its special 1,000", pv3?.total === "1000.00", pv.body.plan);
+    check("preview: other units keep the normal amount", pv2?.total === "4000.00", pv2);
+    const saGen = await cA.post(`${M}/demands`, saRun, { "Idempotency-Key": `special-${stamp}` });
+    check("generate with special amounts", saGen.status === 201 || saGen.status === 200, saGen.body);
+    const saBill = ((await cA.get(`${M}/demands?billingYear=2026&billingMonth=12&flatId=${f1.id}`)).body.demands as Json[]).find((d) => d.extraReason === "Special amounts check");
+    let saDet = await cA.get(`${M}/demands/${saBill?.id}`);
+    check("bill line records the special amount", saDet.status === 200 && saDet.body.items?.[0]?.calculationMethod === "unit_override" && saDet.body.items[0].amount === "2100.00", saDet.body.items);
+    check("removing the special amount -> 200", (await cA.del(`${SA}/${saId}`)).status === 200);
+    check("removing it twice -> 404", (await cA.del(`${SA}/${saId}`)).status === 404);
+    saDet = await cA.get(`${M}/demands/${saBill?.id}`);
+    check("the issued bill is unchanged after removal", saDet.body.demand?.totalAmount === "2100.00", saDet.body.demand);
+    pv = await cA.post(`${M}/demands/preview`, { ...saRun, flatIds: [f1.id] });
+    check("after removal 101 is back to the normal 2,500", pv.body.plan?.bills[0]?.total === "2500.00", pv.body.plan);
+    await cA.del(`${SA}/${saF3}`);
+    const saAudit = (await db.execute(sql`SELECT action FROM audit_logs WHERE society_id = ${socA.id} AND entity_type = 'maintenance_unit_override'`)).rows.map((r) => (r as Json).action);
+    check("set / changed / removed are audit-logged", ["maintenance.special_amount_set", "maintenance.special_amount_changed", "maintenance.special_amount_removed"].every((a) => saAudit.includes(a)), saAudit);
+    err = await pgErr(sql`INSERT INTO maintenance_unit_overrides (society_id, head_id, flat_id, amount, reason) VALUES (${socA.id}, ${uHead}, ${fb.id}, 5, 'cross society')`);
+    check("DB: a special amount cannot point at another society's unit", err.includes("maintenance_unit_overrides_flat_fk"), err);
+    err = await pgErr(sql`INSERT INTO maintenance_unit_overrides (society_id, head_id, flat_id, amount, reason) VALUES (${socA.id}, ${uHead}, ${f1.id}, -1, 'negative')`);
+    check("DB: a special amount cannot be negative", err.includes("maintenance_unit_overrides_amount_chk"), err);
+
     // ------------------------------------------------------------ 18. invariants
     console.log("\n[18] Ledger invariants");
     const tbEnd = await cA.get(`${A}/trial-balance?asOf=2027-03-31`);

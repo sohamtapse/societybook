@@ -14,6 +14,7 @@ import {
   q,
   type Row,
 } from "./common";
+import { billedIncomeByUsage, flatBalancesByUsage, hasCommercial, type UsageSplit } from "./unit-usage";
 
 /**
  * Financial statements and books, all derived from posted journal lines (the single source of
@@ -228,6 +229,11 @@ export interface StatementRow {
   level: number;
   isGroup: boolean;
   amounts: string[];
+  /**
+   * Residential / commercial split of a ledger (only when the society has commercial amounts).
+   * The parts add up to `amounts`; "other" is what the split cannot attribute to a unit.
+   */
+  breakdown?: Array<{ part: BreakdownPart; label: string; amounts: string[] }>;
 }
 
 async function chart(societyId: string): Promise<AccountNode[]> {
@@ -313,6 +319,40 @@ function grouped(nodes: AccountNode[], type: AccountType, columns: Array<Map<str
   return { rows, totals: total };
 }
 
+export type BreakdownPart = "residential" | "commercial" | "other";
+
+const PART_LABEL: Record<BreakdownPart, string> = {
+  residential: "of which: Residential (flats)",
+  commercial: "of which: Commercial (shops)",
+  other: "of which: Other entries",
+};
+
+/**
+ * Adds the residential / commercial split under each ledger row that has one. `splits` are per
+ * column and already in the statement's natural sign. Rows (and parts) that are zero are skipped;
+ * "other" (the ledger amount the split does not cover) appears only when it is not zero.
+ */
+function attachBreakdown(rows: StatementRow[], splits: UsageSplit[]) {
+  for (const r of rows) {
+    if (r.isGroup) continue;
+    const parts = splits.map((s) => s.get(r.accountId));
+    if (parts.every((p) => !p || (p.residential.isZero() && p.commercial.isZero()))) continue;
+    const res = parts.map((p) => p?.residential ?? ZERO);
+    const com = parts.map((p) => p?.commercial ?? ZERO);
+    const other = r.amounts.map((a, i) => money(a).minus(res[i]).minus(com[i]));
+    r.breakdown = [
+      { part: "residential" as const, label: PART_LABEL.residential, amounts: res.map(fmt) },
+      { part: "commercial" as const, label: PART_LABEL.commercial, amounts: com.map(fmt) },
+      ...(other.some((o) => !o.isZero()) ? [{ part: "other" as const, label: PART_LABEL.other, amounts: other.map(fmt) }] : []),
+    ];
+  }
+}
+
+/** Flip a split's sign (debit-positive balances shown on the credit side). */
+function negate(s: UsageSplit): UsageSplit {
+  return new Map([...s].map(([k, v]) => [k, { residential: v.residential.neg(), commercial: v.commercial.neg() }]));
+}
+
 /** Income minus expenditure from the given balances (credit-positive). */
 function surplusOf(nodes: AccountNode[], bal: Map<string, Decimal>) {
   let s = ZERO;
@@ -357,6 +397,13 @@ export async function balanceSheet(params: { societyId: string; asOf: string; co
   const assets = grouped(nodes, "asset", cols, z);
   const liabilities = grouped(nodes, "liability", cols, z);
   const equity = grouped(nodes, "equity", cols, z);
+  // Member dues and advances split between residential and commercial units (flat dimension).
+  const flatSplits = await Promise.all(dates.map((d) => flatBalancesByUsage(params.societyId, d, d)));
+  const showSplit = hasCommercial(flatSplits);
+  if (showSplit) {
+    attachBreakdown(assets.rows, flatSplits);
+    attachBreakdown(liabilities.rows, flatSplits.map(negate));
+  }
   const totalAssets = assets.totals;
   const totalLiabilitiesAndFunds = dates.map((_, i) =>
     liabilities.totals[i].plus(equity.totals[i]).plus(totalSurplus[i])
@@ -379,6 +426,7 @@ export async function balanceSheet(params: { societyId: string; asOf: string; co
     totalAssets: totalAssets.map(fmt),
     difference: difference.map(fmt),
     isBalanced: difference.every((d) => d.isZero()),
+    unitUsageSplit: showSplit,
   };
 }
 
@@ -406,8 +454,21 @@ export async function incomeAndExpenditure(params: {
   const income = grouped(nodes, "income", cols, !!params.includeZero);
   const expenditure = grouped(nodes, "expense", cols, !!params.includeZero);
   const surplus = periods.map((_, i) => income.totals[i].minus(expenditure.totals[i]));
+  // Billed income split between residential and commercial units (only shown when there is any
+  // commercial income in the statement).
+  const incomeIds = new Set(nodes.filter((n) => n.type === "income").map((n) => n.id));
+  const billed = (await Promise.all(periods.map((p) => billedIncomeByUsage(params.societyId, p.from, p.to)))).map(
+    (s) => new Map([...s].filter(([id]) => incomeIds.has(id)))
+  );
+  const showSplit = hasCommercial(billed);
+  if (showSplit) attachBreakdown(income.rows, billed);
+  const sumOf = (s: UsageSplit, part: "residential" | "commercial") => [...s.values()].reduce((a, v) => a.plus(v[part]), ZERO);
   return {
     periods,
+    /** Billed income (maintenance and interest on bills) by usage of the unit, per period. */
+    unitUsageSplit: showSplit
+      ? { residential: billed.map((s) => fmt(sumOf(s, "residential"))), commercial: billed.map((s) => fmt(sumOf(s, "commercial"))) }
+      : null,
     income: { rows: income.rows, totals: income.totals.map(fmt) },
     expenditure: { rows: expenditure.rows, totals: expenditure.totals.map(fmt) },
     surplus: surplus.map(fmt),

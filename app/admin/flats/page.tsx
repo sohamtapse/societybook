@@ -8,6 +8,7 @@ import {
   flatPortalAccounts,
   flatOccupancies,
   residents,
+  unitTypes,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError } from "@/lib/auth/context";
 import { FlatsClient, FlatRecord, BuildingOption } from "@/components/admin/FlatsClient";
@@ -39,6 +40,8 @@ export default async function AdminFlatsPage() {
       floorNumber: flats.floorNumber,
       areaSqFt: flats.areaSqFt,
       flatType: flats.flatType,
+      unitTypeId: flats.unitTypeId,
+      unitTypeName: unitTypes.name,
       status: flats.status,
       buildingId: flats.buildingId,
       wingId: flats.wingId,
@@ -55,11 +58,19 @@ export default async function AdminFlatsPage() {
     .from(flats)
     .leftJoin(buildings, and(eq(buildings.id, flats.buildingId), eq(buildings.societyId, staff.societyId)))
     .leftJoin(wings, and(eq(wings.id, flats.wingId), eq(wings.societyId, staff.societyId)))
+    .leftJoin(unitTypes, and(eq(unitTypes.id, flats.unitTypeId), eq(unitTypes.societyId, staff.societyId)))
     .leftJoin(flatPortalAccounts, and(eq(flatPortalAccounts.flatId, flats.id), eq(flatPortalAccounts.societyId, staff.societyId)))
     .leftJoin(flatOccupancies, and(eq(flatOccupancies.flatId, flats.id), eq(flatOccupancies.societyId, staff.societyId)))
     .leftJoin(residents, and(eq(residents.id, flatOccupancies.residentId), eq(residents.societyId, staff.societyId)))
     .where(eq(flats.societyId, staff.societyId))
     .orderBy(flats.flatNumber);
+
+  // Active unit types for the "Unit type" field
+  const typeRows = await db
+    .select({ id: unitTypes.id, name: unitTypes.name, usage: unitTypes.usage })
+    .from(unitTypes)
+    .where(and(eq(unitTypes.societyId, staff.societyId), eq(unitTypes.isActive, true)))
+    .orderBy(unitTypes.displayOrder, unitTypes.name);
 
   // 2. Fetch buildings and wings for dropdowns
   const buildingRows = await db
@@ -103,6 +114,7 @@ export default async function AdminFlatsPage() {
     <FlatsClient
       initialFlats={formattedFlats}
       buildingsList={structuredBuildings}
+      unitTypes={typeRows.map((t) => ({ id: t.id, name: t.name, usage: t.usage === "commercial" ? "commercial" : "residential" }))}
       canCreate={isAdmin || perms.has("flats.create")}
       canUpdate={isAdmin || perms.has("flats.update")}
       canResetCredentials={isAdmin || perms.has("flats.reset_credentials") || perms.has("residents.credentials.reset")}

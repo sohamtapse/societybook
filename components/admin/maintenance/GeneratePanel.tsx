@@ -40,7 +40,8 @@ interface Plan {
   bills: Array<{
     flatId: string;
     flatLabel: string;
-    items: Array<{ headId: string; name: string; amount: string }>;
+    unitTypeName: string | null;
+    items: Array<{ headId: string; name: string; amount: string; method?: string }>;
     principal: string;
     overduePrincipal: string;
     interest: string;
@@ -507,8 +508,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                 <tbody>
                   {plan.bills.map((b) => (
                     <tr key={b.flatId}>
-                      <td className={`${tdCls} font-semibold whitespace-nowrap`}>{b.flatLabel}</td>
-                      <td className={`${tdCls} text-zinc-500`}>{b.items.map((i) => `${i.name} ${inr(i.amount)}`).join(" · ")}</td>
+                      <td className={`${tdCls} font-semibold whitespace-nowrap`}>
+                        {b.flatLabel}
+                        {b.unitTypeName && <span className="block text-[10px] font-normal text-zinc-500">{b.unitTypeName}</span>}
+                      </td>
+                      <td className={`${tdCls} text-zinc-500`}>{b.items.map((i) => `${i.name} ${inr(i.amount)}${i.method === "unit_override" ? " (special)" : ""}`).join(" · ")}</td>
                       {plan.billType === "supplementary" && (
                         <td className={`${tdCls} text-zinc-500 whitespace-nowrap font-mono text-[11px]`}>
                           {b.existingBills.length ? b.existingBills.join(", ") : "—"}

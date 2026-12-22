@@ -31,11 +31,19 @@ const asOfText = (d: string) => `As on ${formatDate(d)}`;
 
 /** Tally-style statement rows: group names as headings (with their subtotal), ledgers indented under them. */
 function tallyRows(rows: StatementRow[], keys: string[]): ReportRow[] {
-  return rows.map((r) => ({
-    cells: { name: r.name, ...Object.fromEntries(keys.map((k, i) => [k, r.amounts[i]])) },
-    style: r.isGroup ? "heading" : undefined,
-    indent: r.level,
-  }));
+  return rows.flatMap((r) => [
+    {
+      cells: { name: r.name, ...Object.fromEntries(keys.map((k, i) => [k, r.amounts[i]])) },
+      style: r.isGroup ? ("heading" as const) : undefined,
+      indent: r.level,
+    },
+    // Residential / commercial split of the ledger: informational lines, already inside its amount.
+    ...(r.breakdown ?? []).map((b) => ({
+      cells: { name: b.label, ...Object.fromEntries(keys.map((k, i) => [k, b.amounts[i]])) },
+      style: "muted" as const,
+      indent: r.level + 1,
+    })),
+  ]);
 }
 
 const cellsFor = (name: string, keys: string[], values: Array<string | null>) => ({
@@ -275,6 +283,9 @@ export const REPORTS = {
         ],
         notes: [
           "Every active ledger of the chart of accounts is listed; a ledger with no balance shows 0.00.",
+          ...(data.unitUsageSplit
+            ? ["Lines starting \"of which:\" split a ledger's balance between residential units (flats) and commercial units (shops), by each unit's current type; they are part of the ledger's amount, not added to it."]
+            : []),
           ...(data.isBalanced ? [] : [`WARNING: the balance sheet does not balance (difference ${data.difference.join(" / ")}).`]),
         ],
         fileName: `Balance-Sheet_${data.asOf}`,
@@ -323,6 +334,12 @@ export const REPORTS = {
         notes: [
           "Every active income and expenditure ledger is listed; a ledger with no entries shows 0.00.",
           `Total income ${data.income.totals.join(" / ")}; total expenditure ${data.expenditure.totals.join(" / ")}; surplus / (deficit) ${data.surplus.join(" / ")}.`,
+          ...(data.unitUsageSplit
+            ? [
+                "Lines starting \"of which:\" split a ledger between residential units (flats) and commercial units (shops), by the type of each unit when it was billed; they are part of the ledger's amount, not added to it. \"Other entries\" is what was not billed through maintenance bills (journals, adjustments).",
+                `Billed to residential units ${data.unitUsageSplit.residential.join(" / ")}; billed to commercial units ${data.unitUsageSplit.commercial.join(" / ")}.`,
+              ]
+            : []),
         ],
         fileName: `Income-Expenditure_${data.periods[0].from}_${data.periods[0].to}`,
       };

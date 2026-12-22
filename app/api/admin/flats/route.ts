@@ -12,6 +12,7 @@ import {
   flatPortalAccounts,
   flatOccupancies,
   residents,
+  unitTypes,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
@@ -24,6 +25,8 @@ const createFlatSchema = z.object({
   floorNumber: z.number().int().optional().nullable(),
   areaSqFt: z.string().regex(/^\d+(\.\d{1,2})?$/).optional().nullable(),
   flatType: z.enum(["residential", "commercial"]).default("residential"),
+  /** Unit type (1BHK, Shop - Small, ...); its usage then sets flatType. */
+  unitTypeId: z.string().uuid().optional().nullable(),
   status: z.enum(["occupied", "vacant", "under_renovation"]).default("occupied"),
 });
 
@@ -40,6 +43,8 @@ export async function GET(_request: NextRequest) {
         floorNumber: flats.floorNumber,
         areaSqFt: flats.areaSqFt,
         flatType: flats.flatType,
+        unitTypeId: flats.unitTypeId,
+        unitTypeName: unitTypes.name,
         status: flats.status,
         buildingId: flats.buildingId,
         wingId: flats.wingId,
@@ -56,6 +61,7 @@ export async function GET(_request: NextRequest) {
       .from(flats)
       .leftJoin(buildings, and(eq(buildings.id, flats.buildingId), eq(buildings.societyId, staff.societyId)))
       .leftJoin(wings, and(eq(wings.id, flats.wingId), eq(wings.societyId, staff.societyId)))
+      .leftJoin(unitTypes, and(eq(unitTypes.id, flats.unitTypeId), eq(unitTypes.societyId, staff.societyId)))
       .leftJoin(flatPortalAccounts, and(eq(flatPortalAccounts.flatId, flats.id), eq(flatPortalAccounts.societyId, staff.societyId)))
       .leftJoin(flatOccupancies, and(eq(flatOccupancies.flatId, flats.id), eq(flatOccupancies.societyId, staff.societyId)))
       .leftJoin(residents, and(eq(residents.id, flatOccupancies.residentId), eq(residents.societyId, staff.societyId)))
@@ -142,6 +148,16 @@ export async function POST(request: NextRequest) {
         if (!validWing) throw new Error("INVALID_WING: Wing does not belong to your society");
       }
 
+      // Validate unitTypeId if provided: an active type of staff's society
+      if (data.unitTypeId) {
+        const [validType] = await tx
+          .select({ id: unitTypes.id })
+          .from(unitTypes)
+          .where(and(eq(unitTypes.id, data.unitTypeId), eq(unitTypes.societyId, staff.societyId), eq(unitTypes.isActive, true)))
+          .limit(1);
+        if (!validType) throw new Error("INVALID_UNIT_TYPE: Unit type not found in your society or inactive");
+      }
+
       // Insert new flat scoped strictly to staff's society
       const [newFlat] = await tx
         .insert(flats)
@@ -153,6 +169,7 @@ export async function POST(request: NextRequest) {
           floorNumber: data.floorNumber,
           areaSqFt: data.areaSqFt,
           flatType: data.flatType,
+          unitTypeId: data.unitTypeId ?? null,
           status: data.status,
         })
         .returning();
@@ -205,7 +222,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof Error && error.message.startsWith("SOCIETY_FLAT_LIMIT_REACHED")) {
       return Response.json({ error: error.message }, { status: 403 });
     }
-    if (error instanceof Error && (error.message.startsWith("INVALID_BUILDING") || error.message.startsWith("INVALID_WING"))) {
+    if (error instanceof Error && (error.message.startsWith("INVALID_BUILDING") || error.message.startsWith("INVALID_WING") || error.message.startsWith("INVALID_UNIT_TYPE"))) {
       return Response.json({ error: error.message }, { status: 400 });
     }
     if (error instanceof AuthenticationError) return Response.json({ error: error.message }, { status: 401 });

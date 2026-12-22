@@ -242,7 +242,17 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
 
 interface DemandDetail {
   demand: Demand;
-  items: Array<{ id: string; headId: string; description: string; amount: string }>;
+  items: Array<{
+    id: string;
+    headId: string;
+    description: string;
+    amount: string;
+    /** How the line was worked out (null on bills issued before this was recorded). */
+    calculationMethod: string | null;
+    rate: string | null;
+    quantity: string | null;
+    unitTypeName: string | null;
+  }>;
   allocations: Array<{
     id: string;
     paymentId: string;
@@ -346,7 +356,10 @@ function BillDetailModal({
               <tbody>
                 {d.items.map((it) => (
                   <tr key={it.id}>
-                    <td className={tdCls}>{it.description}</td>
+                    <td className={tdCls}>
+                      {it.description}
+                      {basisText(it) && <span className="block text-[10px] text-zinc-500">{basisText(it)}</span>}
+                    </td>
                     <td className={`${tdCls} ${numCls}`}>{inr(it.amount)}</td>
                   </tr>
                 ))}
@@ -440,4 +453,13 @@ function BillDetailModal({
       )}
     </Modal>
   );
+}
+
+/** "2BHK rate", "850 sq ft × ₹3.50" or "Fixed per flat" for a bill line (empty for older bills). */
+function basisText(it: { calculationMethod: string | null; rate: string | null; quantity: string | null; unitTypeName: string | null }) {
+  if (it.calculationMethod === "per_unit_type") return `${it.unitTypeName ?? "Unit type"} rate`;
+  if (it.calculationMethod === "per_sqft" && it.quantity && it.rate) return `${it.quantity} sq ft × ${inr(it.rate)}`;
+  if (it.calculationMethod === "fixed_per_flat") return "Fixed per flat";
+  if (it.calculationMethod === "unit_override") return "Special amount for this unit";
+  return "";
 }

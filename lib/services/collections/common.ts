@@ -4,6 +4,7 @@ import {
   chartOfAccounts,
   financialYears,
   flats,
+  unitTypes,
   voucherSequences,
   wings,
 } from "@/db/schema";
@@ -136,6 +137,10 @@ export interface FlatLabel {
   wingName: string | null;
   buildingName: string | null;
   areaSqFt: string | null;
+  /** Unit type (1BHK, Shop - Small, ...) and its usage; null when not assigned. */
+  unitTypeId: string | null;
+  unitTypeName: string | null;
+  unitUsage: string | null;
   label: string;
 }
 
@@ -156,8 +161,12 @@ export async function getFlatLabels(conn: DbOrTx, societyId: string, flatIds?: s
       areaSqFt: flats.areaSqFt,
       wingName: wings.name,
       buildingName: buildings.name,
+      unitTypeId: flats.unitTypeId,
+      unitTypeName: unitTypes.name,
+      unitUsage: flats.flatType,
     })
     .from(flats)
+    .leftJoin(unitTypes, and(eq(unitTypes.societyId, flats.societyId), eq(unitTypes.id, flats.unitTypeId)))
     .leftJoin(wings, and(eq(wings.societyId, flats.societyId), eq(wings.id, flats.wingId)))
     .leftJoin(buildings, and(eq(buildings.societyId, flats.societyId), eq(buildings.id, flats.buildingId)))
     .where(and(...where));

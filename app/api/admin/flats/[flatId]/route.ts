@@ -8,6 +8,7 @@ import {
   flatPortalAccounts,
   flatOccupancies,
   residents,
+  unitTypes,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 
@@ -28,6 +29,8 @@ export async function GET(
         floorNumber: flats.floorNumber,
         areaSqFt: flats.areaSqFt,
         flatType: flats.flatType,
+        unitTypeId: flats.unitTypeId,
+        unitTypeName: unitTypes.name,
         status: flats.status,
         buildingId: flats.buildingId,
         wingId: flats.wingId,
@@ -39,6 +42,7 @@ export async function GET(
       .from(flats)
       .leftJoin(buildings, and(eq(buildings.id, flats.buildingId), eq(buildings.societyId, staff.societyId)))
       .leftJoin(wings, and(eq(wings.id, flats.wingId), eq(wings.societyId, staff.societyId)))
+      .leftJoin(unitTypes, and(eq(unitTypes.id, flats.unitTypeId), eq(unitTypes.societyId, staff.societyId)))
       .where(and(eq(flats.id, flatId), eq(flats.societyId, staff.societyId)))
       .limit(1);
 

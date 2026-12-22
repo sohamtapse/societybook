@@ -35,6 +35,9 @@ export interface FlatRecord {
   floorNumber: number | null;
   areaSqFt: string | null;
   flatType: string;
+  /** Unit type (1BHK, Shop - Small, ...); null when not set. */
+  unitTypeId: string | null;
+  unitTypeName: string | null;
   status: string;
   buildingId: string | null;
   wingId: string | null;
@@ -49,6 +52,12 @@ export interface FlatRecord {
   createdAt: string;
 }
 
+export interface UnitTypeOption {
+  id: string;
+  name: string;
+  usage: "residential" | "commercial";
+}
+
 export interface BuildingOption {
   id: string;
   name: string;
@@ -59,6 +68,7 @@ export interface BuildingOption {
 export function FlatsClient({
   initialFlats,
   buildingsList,
+  unitTypes = [],
   canCreate = true,
   canUpdate = true,
   canResetCredentials = true,
@@ -67,6 +77,8 @@ export function FlatsClient({
 }: {
   initialFlats: FlatRecord[];
   buildingsList: BuildingOption[];
+  /** Active unit types, for the "Unit type" field (Maintenance → Unit types). */
+  unitTypes?: UnitTypeOption[];
   canCreate?: boolean;
   canUpdate?: boolean;
   canResetCredentials?: boolean;
@@ -112,7 +124,7 @@ export function FlatsClient({
   const [newWingId, setNewWingId] = useState("");
   const [newFloorNumber, setNewFloorNumber] = useState("");
   const [newAreaSqFt, setNewAreaSqFt] = useState("");
-  const [newFlatType, setNewFlatType] = useState<"residential" | "commercial">("residential");
+  const [newUnitTypeId, setNewUnitTypeId] = useState("");
   const [initialOwnerName, setInitialOwnerName] = useState("");
   const [initialOwnerPhone, setInitialOwnerPhone] = useState("");
   const [initialOwnerEmail, setInitialOwnerEmail] = useState("");
@@ -192,7 +204,9 @@ export function FlatsClient({
           wingId: newWingId || undefined,
           floorNumber: newFloorNumber ? parseInt(newFloorNumber, 10) : undefined,
           areaSqFt: newAreaSqFt.trim() || undefined,
-          flatType: newFlatType,
+          // The unit type's usage (residential / commercial) decides the flat type.
+          flatType: unitTypes.find((t) => t.id === newUnitTypeId)?.usage ?? "residential",
+          unitTypeId: newUnitTypeId || undefined,
           status: initialOwnerName.trim() ? "occupied" : "vacant",
         }),
       });
@@ -238,6 +252,8 @@ export function FlatsClient({
         floorNumber: data.flat.floorNumber,
         areaSqFt: data.flat.areaSqFt,
         flatType: data.flat.flatType,
+        unitTypeId: data.flat.unitTypeId ?? null,
+        unitTypeName: unitTypes.find((t) => t.id === data.flat.unitTypeId)?.name ?? null,
         status: ownerRecord ? "occupied" : data.flat.status,
         buildingId: data.flat.buildingId,
         wingId: data.flat.wingId,
@@ -260,6 +276,7 @@ export function FlatsClient({
       setNewFlatNumber("");
       setNewFloorNumber("");
       setNewAreaSqFt("");
+      setNewUnitTypeId("");
       setInitialOwnerName("");
       setInitialOwnerPhone("");
       setInitialOwnerEmail("");
@@ -472,7 +489,7 @@ export function FlatsClient({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-zinc-950 dark:text-white">
-            Flats &amp; Owners
+            Flats, Shops &amp; Owners
           </h1>
           <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-1">
             Manage flat units, owner allocations, and single owner portal accounts.
@@ -596,6 +613,7 @@ export function FlatsClient({
                         {subtitle}
                       </p>
                     )}
+                    <UnitTypeTag flat={flat} />
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
@@ -776,6 +794,7 @@ export function FlatsClient({
                             {subtitle}
                           </div>
                         )}
+                        <UnitTypeTag flat={flat} />
                       </td>
 
                       {/* Floor / Area */}
@@ -1013,6 +1032,30 @@ export function FlatsClient({
                     className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                  Unit type
+                </label>
+                <select
+                  value={newUnitTypeId}
+                  onChange={(e) => setNewUnitTypeId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="">Not set</option>
+                  {unitTypes.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                      {t.usage === "commercial" ? " (commercial)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-zinc-500 mt-1">
+                  {unitTypes.length
+                    ? "Used by charge heads billed per unit type (e.g. 1BHK, 2BHK, Shop). You can change it later under Maintenance → Unit types."
+                    : "No unit types yet — add them under Maintenance → Unit types to bill by 1BHK / 2BHK / Shop."}
+                </p>
               </div>
 
               {/* Optional Initial Owner */}
@@ -1344,5 +1387,22 @@ export function FlatsClient({
         </div>
       )}
     </div>
+  );
+}
+
+/** Small tag under the unit number: its type (e.g. "2BHK", "Shop - Small"), shops highlighted. */
+function UnitTypeTag({ flat }: { flat: FlatRecord }) {
+  if (!flat.unitTypeName) return null;
+  const shop = flat.flatType === "commercial";
+  return (
+    <span
+      className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+        shop
+          ? "bg-violet-50 dark:bg-violet-950/30 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-900"
+          : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700/60"
+      }`}
+    >
+      {flat.unitTypeName}
+    </span>
   );
 }

@@ -210,6 +210,12 @@ END $$;
 ALTER TABLE maintenance_billing_runs ADD COLUMN IF NOT EXISTS run_type varchar(16) NOT NULL DEFAULT 'regular';
 ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS demand_type varchar(16) NOT NULL DEFAULT 'regular';
 ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS extra_reason text;
+-- Residential or commercial when billed (from the unit type), for the income split in reports.
+-- NULL on bills issued before this was recorded: reports then use the unit's current flat_type.
+ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS unit_usage varchar(16);
+ALTER TABLE maintenance_demands DROP CONSTRAINT IF EXISTS maintenance_demands_usage_chk;
+ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_usage_chk
+  CHECK (unit_usage IS NULL OR unit_usage IN ('residential','commercial'));
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_billing_runs_type_chk') THEN
     ALTER TABLE maintenance_billing_runs ADD CONSTRAINT maintenance_billing_runs_type_chk
@@ -394,6 +400,7 @@ BEGIN
      OR NEW.billing_month IS DISTINCT FROM OLD.billing_month
      OR NEW.demand_type IS DISTINCT FROM OLD.demand_type
      OR NEW.extra_reason IS DISTINCT FROM OLD.extra_reason
+     OR NEW.unit_usage IS DISTINCT FROM OLD.unit_usage
      OR (OLD.journal_entry_id IS NOT NULL AND NEW.journal_entry_id IS DISTINCT FROM OLD.journal_entry_id)
      OR (OLD.status = 'cancelled' AND NEW.status <> 'cancelled') THEN
     RAISE EXCEPTION 'ACCOUNTING: a posted demand is immutable (only cancellation is allowed)';
@@ -416,3 +423,120 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS maintenance_demand_items_guard ON maintenance_demand_items;
 CREATE TRIGGER maintenance_demand_items_guard BEFORE UPDATE OR DELETE ON maintenance_demand_items
   FOR EACH ROW EXECUTE FUNCTION trg_demand_items_guard();
+
+-- ============================================================================
+-- Unit types (1BHK, 2BHK, Shop - Small, ...) and charging by unit type.
+-- Each society defines its own types; each type is residential or commercial.
+-- A head with calculation_method 'per_unit_type' takes its amount from
+-- maintenance_head_rates: one row per (head, type). A row with is_applicable =
+-- false means "not charged for this type"; no row means "rate not set" and the
+-- billing run skips such units with a reason (never a silent zero).
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS unit_types (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+  code varchar(32) NOT NULL,
+  name varchar(64) NOT NULL,
+  usage varchar(16) NOT NULL DEFAULT 'residential',
+  display_order integer NOT NULL DEFAULT 0,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT unit_types_society_id_id_uq UNIQUE (society_id, id),
+  CONSTRAINT unit_types_society_code_uq UNIQUE (society_id, code),
+  CONSTRAINT unit_types_usage_chk CHECK (usage IN ('residential','commercial')),
+  CONSTRAINT unit_types_name_chk CHECK (length(btrim(name)) >= 1)
+);
+
+ALTER TABLE flats ADD COLUMN IF NOT EXISTS unit_type_id uuid;
+-- NO ACTION (checked at the end of the statement), not RESTRICT: deleting a whole society removes
+-- its flats and unit types in one cascade. A type still used by a unit cannot be deleted on its own.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'flats_unit_type_fk' AND confdeltype <> 'a') THEN
+    ALTER TABLE flats DROP CONSTRAINT flats_unit_type_fk;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'flats_unit_type_fk') THEN
+    ALTER TABLE flats ADD CONSTRAINT flats_unit_type_fk
+      FOREIGN KEY (society_id, unit_type_id) REFERENCES unit_types (society_id, id) ON DELETE NO ACTION;
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS flats_society_unit_type_idx ON flats (society_id, unit_type_id);
+
+CREATE TABLE IF NOT EXISTS maintenance_head_rates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+  head_id uuid NOT NULL,
+  unit_type_id uuid NOT NULL,
+  is_applicable boolean NOT NULL DEFAULT true,
+  rate numeric(14,2),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT maintenance_head_rates_head_fk FOREIGN KEY (society_id, head_id)
+    REFERENCES maintenance_heads (society_id, id) ON DELETE CASCADE,
+  CONSTRAINT maintenance_head_rates_type_fk FOREIGN KEY (society_id, unit_type_id)
+    REFERENCES unit_types (society_id, id) ON DELETE CASCADE,
+  CONSTRAINT maintenance_head_rates_head_type_uq UNIQUE (head_id, unit_type_id),
+  CONSTRAINT maintenance_head_rates_rate_chk CHECK (
+    (is_applicable AND rate IS NOT NULL AND rate >= 0) OR (NOT is_applicable AND rate IS NULL))
+);
+CREATE INDEX IF NOT EXISTS maintenance_head_rates_society_head_idx ON maintenance_head_rates (society_id, head_id);
+
+ALTER TABLE maintenance_heads DROP CONSTRAINT IF EXISTS maintenance_heads_method_chk;
+ALTER TABLE maintenance_heads ADD CONSTRAINT maintenance_heads_method_chk
+  CHECK (calculation_method IN ('fixed_per_flat','per_sqft','per_unit_type'));
+
+-- How each bill line was worked out, kept with the bill so later rate or type changes never
+-- alter what an issued bill shows (NULL on lines billed before this was recorded).
+ALTER TABLE maintenance_demand_items ADD COLUMN IF NOT EXISTS calculation_method varchar(32);
+ALTER TABLE maintenance_demand_items ADD COLUMN IF NOT EXISTS rate numeric(14,2);
+ALTER TABLE maintenance_demand_items ADD COLUMN IF NOT EXISTS quantity numeric(10,2);
+ALTER TABLE maintenance_demand_items ADD COLUMN IF NOT EXISTS unit_type_name varchar(64);
+
+-- flats.flat_type (residential | commercial) follows the unit type's usage. When the type is
+-- cleared (and flat_type is not set in the same update), the unit goes back to residential, so a
+-- unit that is no longer a shop type does not keep counting as commercial.
+CREATE OR REPLACE FUNCTION trg_flats_unit_type_usage() RETURNS trigger AS $$
+BEGIN
+  IF NEW.unit_type_id IS NOT NULL THEN
+    SELECT usage INTO NEW.flat_type FROM unit_types WHERE society_id = NEW.society_id AND id = NEW.unit_type_id;
+  ELSIF TG_OP = 'UPDATE' AND OLD.unit_type_id IS NOT NULL AND NEW.flat_type IS NOT DISTINCT FROM OLD.flat_type THEN
+    NEW.flat_type := 'residential';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS flats_unit_type_usage ON flats;
+CREATE TRIGGER flats_unit_type_usage BEFORE INSERT OR UPDATE OF unit_type_id, flat_type ON flats
+  FOR EACH ROW EXECUTE FUNCTION trg_flats_unit_type_usage();
+
+CREATE OR REPLACE FUNCTION trg_unit_types_usage_sync() RETURNS trigger AS $$
+BEGIN
+  IF NEW.usage IS DISTINCT FROM OLD.usage THEN
+    UPDATE flats SET flat_type = NEW.usage, updated_at = now()
+    WHERE society_id = NEW.society_id AND unit_type_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS unit_types_usage_sync ON unit_types;
+CREATE TRIGGER unit_types_usage_sync AFTER UPDATE OF usage ON unit_types
+  FOR EACH ROW EXECUTE FUNCTION trg_unit_types_usage_sync();
+
+-- Special amount for one unit on one charge head (a committee decision), used by billing in place
+-- of the head's normal amount. amount 0 = the head is not charged to that unit. A reason is required.
+CREATE TABLE IF NOT EXISTS maintenance_unit_overrides (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+  head_id uuid NOT NULL,
+  flat_id uuid NOT NULL,
+  amount numeric(14,2) NOT NULL,
+  reason text NOT NULL,
+  created_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT maintenance_unit_overrides_head_fk FOREIGN KEY (society_id, head_id)
+    REFERENCES maintenance_heads (society_id, id) ON DELETE CASCADE,
+  CONSTRAINT maintenance_unit_overrides_flat_fk FOREIGN KEY (society_id, flat_id)
+    REFERENCES flats (society_id, id) ON DELETE CASCADE,
+  CONSTRAINT maintenance_unit_overrides_head_flat_uq UNIQUE (head_id, flat_id),
+  CONSTRAINT maintenance_unit_overrides_amount_chk CHECK (amount >= 0),
+  CONSTRAINT maintenance_unit_overrides_reason_chk CHECK (length(btrim(reason)) BETWEEN 3 AND 500)
+);
+CREATE INDEX IF NOT EXISTS maintenance_unit_overrides_society_idx ON maintenance_unit_overrides (society_id, flat_id);

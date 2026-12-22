@@ -17,7 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { societies } from "./platform";
-import { flats, societyPaymentMethods } from "./society";
+import { flats, societyPaymentMethods, unitTypes } from "./society";
 import { societyFunds } from "./accounting";
 import { users } from "./auth";
 import {
@@ -39,7 +39,7 @@ export const maintenanceHeads = pgTable(
       .references(() => societies.id, { onDelete: "cascade" }),
     code: varchar("code", { length: 32 }).notNull(),
     name: varchar("name", { length: 128 }).notNull(),
-    calculationMethod: varchar("calculation_method", { length: 32 }).notNull(), // fixed_per_flat | per_sqft
+    calculationMethod: varchar("calculation_method", { length: 32 }).notNull(), // fixed_per_flat | per_sqft | per_unit_type
     defaultRate: numeric("default_rate", { precision: 14, scale: 2 }).notNull().default("0.00"),
     /** Account credited when billed: an income account, or a fund's liability account (then fundId is set). */
     incomeAccountId: uuid("income_account_id").notNull(),
@@ -56,7 +56,7 @@ export const maintenanceHeads = pgTable(
       foreignColumns: [societyFunds.societyId, societyFunds.id],
       name: "maintenance_heads_fund_fk",
     }).onDelete("restrict"),
-    check("maintenance_heads_method_chk", sql`${table.calculationMethod} IN ('fixed_per_flat','per_sqft')`),
+    check("maintenance_heads_method_chk", sql`${table.calculationMethod} IN ('fixed_per_flat','per_sqft','per_unit_type')`),
     foreignKey({
       columns: [table.societyId, table.incomeAccountId],
       foreignColumns: [chartOfAccounts.societyId, chartOfAccounts.id],
@@ -128,6 +128,8 @@ export const maintenanceDemands = pgTable(
     // regular (one per flat per month) | supplementary (extra bill; needs a reason, never interest).
     demandType: varchar("demand_type", { length: 16 }).notNull().default("regular"),
     extraReason: text("extra_reason"),
+    // residential | commercial when billed (NULL on older bills: reports use the unit's current type).
+    unitUsage: varchar("unit_usage", { length: 16 }),
     billingRunId: uuid("billing_run_id"),
     journalEntryId: uuid("journal_entry_id"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -160,6 +162,7 @@ export const maintenanceDemands = pgTable(
       sql`${table.demandType} = 'regular' OR (${table.extraReason} IS NOT NULL AND length(btrim(${table.extraReason})) >= 3 AND ${table.interestAmount} = 0)`
     ),
     index("maintenance_demands_society_period_idx").on(table.societyId, table.billingYear, table.billingMonth),
+    check("maintenance_demands_usage_chk", sql`${table.unitUsage} IS NULL OR ${table.unitUsage} IN ('residential','commercial')`),
     check("maintenance_demands_status_chk", sql`${table.status} IN ('posted','cancelled')`),
     check("maintenance_demands_total_chk", sql`${table.totalAmount} = ${table.principalAmount} + ${table.interestAmount}`),
     foreignKey({
@@ -190,6 +193,80 @@ export const maintenanceDemands = pgTable(
   ]
 );
 
+/**
+ * Rate of a head charged per unit type, one row per (head, unit type). is_applicable = false means
+ * the head is not charged to that type; a missing row means the rate is not set (billing skips).
+ */
+export const maintenanceHeadRates = pgTable(
+  "maintenance_head_rates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    headId: uuid("head_id").notNull(),
+    unitTypeId: uuid("unit_type_id").notNull(),
+    isApplicable: boolean("is_applicable").notNull().default(true),
+    rate: numeric("rate", { precision: 14, scale: 2 }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.headId],
+      foreignColumns: [maintenanceHeads.societyId, maintenanceHeads.id],
+      name: "maintenance_head_rates_head_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.societyId, table.unitTypeId],
+      foreignColumns: [unitTypes.societyId, unitTypes.id],
+      name: "maintenance_head_rates_type_fk",
+    }).onDelete("cascade"),
+    unique("maintenance_head_rates_head_type_uq").on(table.headId, table.unitTypeId),
+    index("maintenance_head_rates_society_head_idx").on(table.societyId, table.headId),
+    check(
+      "maintenance_head_rates_rate_chk",
+      sql`(${table.isApplicable} AND ${table.rate} IS NOT NULL AND ${table.rate} >= 0) OR (NOT ${table.isApplicable} AND ${table.rate} IS NULL)`
+    ),
+  ]
+);
+
+/**
+ * Special amount for one unit on one head (committee decision): billing uses it in place of the
+ * head's normal amount. amount 0 = not charged to that unit. A reason is required.
+ */
+export const maintenanceUnitOverrides = pgTable(
+  "maintenance_unit_overrides",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    headId: uuid("head_id").notNull(),
+    flatId: uuid("flat_id").notNull(),
+    amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    reason: text("reason").notNull(),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.headId],
+      foreignColumns: [maintenanceHeads.societyId, maintenanceHeads.id],
+      name: "maintenance_unit_overrides_head_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.societyId, table.flatId],
+      foreignColumns: [flats.societyId, flats.id],
+      name: "maintenance_unit_overrides_flat_fk",
+    }).onDelete("cascade"),
+    unique("maintenance_unit_overrides_head_flat_uq").on(table.headId, table.flatId),
+    index("maintenance_unit_overrides_society_idx").on(table.societyId, table.flatId),
+    check("maintenance_unit_overrides_amount_chk", sql`${table.amount} >= 0`),
+    check("maintenance_unit_overrides_reason_chk", sql`length(btrim(${table.reason})) BETWEEN 3 AND 500`),
+  ]
+);
+
 export const maintenanceDemandItems = pgTable(
   "maintenance_demand_items",
   {
@@ -204,6 +281,13 @@ export const maintenanceDemandItems = pgTable(
     /** Snapshot of the head's credited account / fund at billing time. */
     accountId: uuid("account_id"),
     fundId: uuid("fund_id"),
+    /** How the line was worked out (NULL on lines billed before this was recorded). */
+    calculationMethod: varchar("calculation_method", { length: 32 }),
+    rate: numeric("rate", { precision: 14, scale: 2 }),
+    /** Area in sq ft for per_sqft lines. */
+    quantity: numeric("quantity", { precision: 10, scale: 2 }),
+    /** The unit's type at billing time, for per_unit_type lines. */
+    unitTypeName: varchar("unit_type_name", { length: 64 }),
   },
   (table) => [
     foreignKey({
