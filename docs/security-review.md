@@ -45,7 +45,7 @@ Every finding below was confirmed with a test, and every fix is covered by
 **Permissions**
 - Every staff route requires a named permission, enforced in the service as well as the route.
 - Residents are limited to their own flat, plus complaints another flat chose to share with everyone. Complaint status is visible to residents only when the
-  society enables it, and never shows internal comments, staff names, phone numbers or files.
+  society enables it, and never shows internal comments, staff names, phone numbers or staff files.
 - Notices reach residents by audience (all / owners / tenants) based on occupancies active today;
   staff-only notices never reach the portal.
 

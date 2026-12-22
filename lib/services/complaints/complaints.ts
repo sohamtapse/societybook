@@ -13,7 +13,15 @@ import { AccountingError } from "@/lib/accounting/errors";
 import { AuthorizationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
 import { getFlatLabels, todayIst } from "@/lib/services/collections/common";
-import { addAttachment, getAttachment, listAttachments, removeAttachment } from "@/lib/services/documents/attachments";
+import {
+  addAttachment,
+  getAttachment,
+  listAttachments,
+  MAX_RESIDENT_FILES,
+  removeAttachment,
+  RESIDENT_FILE,
+  serveAttachment,
+} from "@/lib/services/documents/attachments";
 import { notifyFlats, notifyStaff } from "@/lib/services/notifications/notifications";
 
 /**
@@ -748,7 +756,7 @@ export async function getComplaintDetail(societyId: string, complaintId: string,
       fileName: a.fileName,
       mimeType: a.mimeType,
       sizeBytes: a.sizeBytes,
-      uploadedBy: a.uploadedByUserId ? who.get(a.uploadedByUserId) ?? null : null,
+      uploadedBy: a.category === RESIDENT_FILE ? "Resident" : a.uploadedByUserId ? who.get(a.uploadedByUserId) ?? null : null,
       createdAt: a.createdAt,
       canDelete: open && (a.uploadedByUserId === actor.id || can(actor, "complaints.assign")),
     })),
@@ -913,7 +921,7 @@ export async function listFlatComplaints(societyId: string, flatId: string) {
   };
 }
 
-/** A complaint of the flat, or one raised for everyone: public comments and history only, no staff names, phone or files. */
+/** A complaint of the flat, or one raised for everyone: public comments and history only, no staff names, phone or staff files. */
 export async function getFlatComplaint(societyId: string, flatId: string, complaintId: string) {
   await assertResidentsSeeComplaints(societyId);
   const [c] = await db
@@ -924,7 +932,8 @@ export async function getFlatComplaint(societyId: string, flatId: string, compla
   if (!c) throw new AccountingError("Complaint not found", "NOT_FOUND", 404);
   const mine = c.flatId === flatId;
   const [flat] = !mine && c.flatId ? await getFlatLabels(db, societyId, [c.flatId]) : [];
-  const [comments, events] = await Promise.all([
+  const [files, comments, events] = await Promise.all([
+    listAttachments(societyId, "complaint", [c.id]).then((all) => all.filter((a) => a.category === RESIDENT_FILE)),
     db
       .select({ id: complaintComments.id, body: complaintComments.body, createdAt: complaintComments.createdAt })
       .from(complaintComments)
@@ -957,7 +966,28 @@ export async function getFlatComplaint(societyId: string, flatId: string, compla
     },
     comments: comments.map((x) => ({ ...x, author: "Society office" })),
     history: events,
+    attachments: files.map((a) => ({ id: a.id, fileName: a.fileName, mimeType: a.mimeType, sizeBytes: a.sizeBytes })),
+    canAttach: mine && c.status !== "closed" && files.length < MAX_RESIDENT_FILES,
   };
+}
+
+/** A resident adds a photo or PDF to a complaint of their own flat. Whoever may read the complaint sees it. */
+export async function addFlatComplaintAttachment(input: { societyId: string; flatId: string; portalAccountId: string; complaintId: string; file: File }) {
+  const { societyId, flatId } = input;
+  const { complaint: c } = await getFlatComplaint(societyId, flatId, input.complaintId);
+  if (!c.mine) throw new AccountingError("Complaint not found", "NOT_FOUND", 404);
+  if (c.status === "closed") throw new AccountingError("This complaint is closed", "COMPLAINT_CLOSED", 409);
+  const a = await addAttachment({ societyId, userId: null, entity: "complaint", entityId: c.id, file: input.file });
+  await event(db, { societyId, complaintId: c.id, event: "file_added", note: a.fileName, internal: true, actorId: null });
+  await logSocietyAction({ societyId, actorType: "resident", actorId: input.portalAccountId, action: "complaint.attachment.add", entityType: "complaints", entityId: c.id, metadata: { number: c.complaintNumber, attachmentId: a.id, fileName: a.fileName, sizeBytes: a.sizeBytes, originalSizeBytes: a.originalSizeBytes } });
+  return { id: a.id, fileName: a.fileName, mimeType: a.mimeType, sizeBytes: a.sizeBytes, originalSizeBytes: a.originalSizeBytes, compressed: a.compressed };
+}
+
+/** A file a resident attached to a complaint this flat can read. Staff files stay hidden (404). */
+export async function serveFlatComplaintAttachment(societyId: string, flatId: string, complaintId: string, attachmentId: string) {
+  const { complaint, attachments: files } = await getFlatComplaint(societyId, flatId, complaintId);
+  if (!files.some((a) => a.id === attachmentId)) throw new AccountingError("File not found", "NOT_FOUND", 404);
+  return serveAttachment(societyId, "complaint", complaint.id, attachmentId);
 }
 
 // ============================================================================ files

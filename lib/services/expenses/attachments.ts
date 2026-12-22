@@ -49,13 +49,16 @@ export function sniffDocument(b: Uint8Array): Kind | null {
 /**
  * Re-encodes a bill photo as WebP: applies the camera's rotation, fits it within
  * BILL_IMAGE_MAX_EDGE (never enlarging), and drops metadata such as GPS location.
- * The original is kept when re-encoding would not make it smaller.
+ * The original is kept when re-encoding would not make it smaller and it carries no metadata.
  */
 export async function compressBillImage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; kind: Kind; compressed: boolean }> {
   const original = sniffDocument(bytes);
   if (!original || original === "pdf") throw new Error("compressBillImage expects an image");
   let out: Buffer;
+  let hasMetadata: boolean;
   try {
+    const meta = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+    hasMetadata = !!(meta.exif || meta.xmp || meta.iptc);
     out = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", animated: false })
       .rotate()
       .resize({ width: BILL_IMAGE_MAX_EDGE, height: BILL_IMAGE_MAX_EDGE, fit: "inside", withoutEnlargement: true })
@@ -64,7 +67,7 @@ export async function compressBillImage(bytes: Uint8Array): Promise<{ bytes: Uin
   } catch {
     throw new AccountingError("The image could not be read. Upload a clear photo or a PDF.", "INVALID_FILE", 415);
   }
-  if (out.byteLength >= bytes.byteLength) return { bytes, kind: original, compressed: false };
+  if (out.byteLength >= bytes.byteLength && !hasMetadata) return { bytes, kind: original, compressed: false };
   return { bytes: new Uint8Array(out), kind: "webp", compressed: true };
 }
 

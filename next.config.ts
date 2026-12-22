@@ -32,7 +32,8 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   // pdfmake loads its standard-font metrics (pdfkit) from disk at runtime; keep both unbundled.
-  serverExternalPackages: ["pdfmake", "pdfkit"],
+  // pdf-lib is patched at runtime (lib/services/documents/compress-pdf.ts), so there must be one copy.
+  serverExternalPackages: ["pdfmake", "pdfkit", "pdf-lib"],
   partialPrefetching: true,
   turbopack: {
     rules: {

@@ -272,6 +272,7 @@ async function main() {
     console.log("\n    Resident routes reject anonymous (401) and staff (403)");
     const residentRoutes: Array<[string, string]> = [
       ["GET", "/api/resident/complaints"], ["POST", "/api/resident/complaints"], ["GET", `/api/resident/complaints/${UUID0}`],
+      ["POST", `/api/resident/complaints/${UUID0}/attachments`], ["GET", `/api/resident/complaints/${UUID0}/attachments/${UUID0}`],
       ["GET", "/api/resident/notices"], ["GET", `/api/resident/notices/${UUID0}`], ["GET", `/api/resident/notices/${UUID0}/attachments/${UUID0}`],
       ["GET", "/api/resident/notifications"], ["POST", "/api/resident/notifications/read"],
     ];
@@ -562,12 +563,56 @@ async function main() {
     check("another flat opens the shared one", r.status === 200 && r.body.complaint?.mine === false, r.body);
     r = await rOwnerB.get(`/api/resident/complaints/${open.id}`);
     check("society B cannot open it (404)", r.status === 404, r.status);
+
+    const sharp = (await import("sharp")).default;
+    const big = new Uint8Array(
+      await sharp({ create: { width: 3000, height: 2000, channels: 3, background: "#888", noise: { type: "gaussian", mean: 128, sigma: 30 } } })
+        .jpeg({ quality: 90 })
+        .withExif({ IFD3: { GPSLatitudeRef: "N" } })
+        .toBuffer()
+    );
+    const files = (id: string) => `/api/resident/complaints/${id}/attachments`;
+    r = await rOwner.post(files(open.id), upload(big, "leak.jpg", "image/jpeg"));
+    check("owner attaches a photo, compressed", r.status === 201 && r.body.attachment?.compressed === true && r.body.attachment.sizeBytes < big.byteLength, r.body);
+    const pic = r.body.attachment as Json;
+    const { PDFDocument } = await import("pdf-lib");
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawImage(await pdf.embedJpg(big), { x: 0, y: 0, width: 500, height: 333 });
+    const scan = await pdf.save();
+    r = await rOwner.post(files(priv.id), upload(scan, "scan.pdf", "application/pdf"));
+    check("owner attaches a PDF, compressed", r.status === 201 && r.body.attachment?.compressed === true && r.body.attachment.sizeBytes < scan.byteLength, r.body);
+    const doc = r.body.attachment as Json;
+    r = await rOwner.get(`${files(priv.id)}/${doc.id}`);
+    check("owner downloads the PDF", r.status === 200, r.status);
+    r = await rOwner.post(files(priv.id), upload(enc("<script>alert(1)</script>"), "x.pdf", "application/pdf"));
+    check("a fake PDF is refused (415)", r.status === 415, r.status);
+    r = await rTenant.get(`${files(open.id)}/${pic.id}`);
+    check("another flat sees the photo of a shared complaint", r.status === 200, r.status);
+    r = await rTenant.get(`${files(priv.id)}/${doc.id}`);
+    check("another flat cannot see a staff-only file (404)", r.status === 404, r.status);
+    r = await rTenant.post(files(open.id), upload(PDF, "x.pdf"));
+    check("another flat cannot attach to it (404)", r.status === 404, r.status);
+    r = await rOwnerB.get(`${files(open.id)}/${pic.id}`);
+    check("society B cannot see the photo (404)", r.status === 404, r.status);
+    r = await cA.post(`${C}/${open.id}/attachments`, upload(PDF, "Staff quote.pdf"));
+    const staffFile = r.body.attachment as Json;
+    r = await rOwner.get(`/api/resident/complaints/${open.id}`);
+    check("staff files stay hidden from residents", r.status === 200 && r.body.attachments?.length === 1 && !JSON.stringify(r.body).includes("Staff quote"), r.body.attachments);
+    r = await rOwner.get(`${files(open.id)}/${staffFile.id}`);
+    check("a staff file cannot be opened by id (404)", r.status === 404, r.status);
+    r = await cA.get(`${C}/${open.id}/attachments/${pic.id}`);
+    check("staff open the resident's photo", r.status === 200, r.status);
+    const many = await Promise.all(Array.from({ length: 7 }, (_, i) => rOwner.post(files(priv.id), upload(PDF, `p${i}.pdf`))));
+    check("at most 5 resident files, even in parallel", many.filter((x) => x.status === 201).length === 4 && many.filter((x) => x.status === 409).length === 3, many.map((x) => x.status));
+
     r = await cAcc.post(`${C}/${open.id}/hide`, {});
     check("hiding needs complaints.assign (403)", r.status === 403, r.status);
     r = await cA.post(`${C}/${open.id}/hide`, {});
     check("staff hide it from other residents", r.status === 200 && r.body.complaint?.visibility === "staff", r.body);
     r = await rTenant.get(`/api/resident/complaints/${open.id}`);
     check("then another flat cannot open it (404)", r.status === 404, r.status);
+    r = await rTenant.get(`${files(open.id)}/${pic.id}`);
+    check("nor its photo (404)", r.status === 404, r.status);
 
     // ------------------------------------------------------------ 7. notices
     console.log("\n[7] Notices");

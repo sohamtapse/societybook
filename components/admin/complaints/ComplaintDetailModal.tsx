@@ -218,7 +218,7 @@ export function ComplaintDetailModal({
               </div>
               {d.attachments.length === 0 ? (
                 <p className="text-[11px] text-zinc-500">
-                  No files. A PDF up to 5 MB, or a photo (PNG, JPEG, WebP) up to 15 MB, which is compressed on upload. Files are seen by staff only.
+                  No files. A PDF up to 5 MB, or a photo (PNG, JPEG, WebP) up to 15 MB, which is compressed on upload. Files you attach are seen by staff only.
                 </p>
               ) : (
                 <ul className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-xl border border-zinc-200 dark:border-zinc-800">

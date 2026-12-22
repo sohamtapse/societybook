@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
-import { Lock, MessageSquare, MessageSquareWarning, Plus, Users } from "lucide-react";
+import { useRef, useState } from "react";
+import { FileText, Lock, MessageSquare, MessageSquareWarning, Paperclip, Plus, Users, X } from "lucide-react";
 import { Badge, Button, ErrorBanner, Field, Modal, Spinner, inputCls } from "@/components/admin/accounting/ui";
 import { call, errMsg, useLoad } from "@/components/collections/shared";
 import { useToast } from "@/components/ui/toast";
-import { fmtDateTime, timeAgo } from "@/components/ui/datetime";
+import { fileSize, fmtDateTime, timeAgo } from "@/components/ui/datetime";
 import { EVENT_LABEL, STATUS_META, type Status, type Visibility } from "@/components/admin/complaints/types";
+import { shrinkPhoto } from "./shrink-photo";
 
 export interface ResidentComplaintRow {
   id: string;
@@ -121,6 +122,32 @@ const AUDIENCE: Array<{ id: Visibility; label: string; hint: string; icon: typeo
   { id: "everyone", label: "Everyone", hint: "All flats can read it, with your flat number.", icon: Users },
 ];
 
+const MAX_FILES = 5;
+const ACCEPT = "application/pdf,image/png,image/jpeg,image/webp";
+const isPdf = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+
+/** Why a chosen file cannot be sent, or null. The server checks again from the file's content. */
+function fileProblem(f: File): string | null {
+  if (isPdf(f)) return f.size > 4 * 1024 * 1024 ? `${f.name}: PDFs must be under 4 MB` : null;
+  if (!f.type.startsWith("image/")) return `${f.name}: choose a photo or a PDF`;
+  return f.size > 15 * 1024 * 1024 ? `${f.name}: photos must be under 15 MB` : null;
+}
+
+/** Sends the files one by one; returns a message for each that failed. */
+async function sendFiles(complaintId: string, files: File[], loginPath: string): Promise<string[]> {
+  const failed: string[] = [];
+  for (const f of files) {
+    try {
+      const form = new FormData();
+      form.append("file", await shrinkPhoto(f));
+      await call(`/api/resident/complaints/${complaintId}/attachments`, { form, loginPath });
+    } catch (e) {
+      failed.push(`${f.name}: ${errMsg(e)}`);
+    }
+  }
+  return failed;
+}
+
 function RaiseModal({
   categories,
   loginPath,
@@ -139,8 +166,19 @@ function RaiseModal({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [location, setLocation] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function addFiles(list: FileList | null) {
+    const chosen = [...(list ?? [])];
+    const problem = chosen.map(fileProblem).find(Boolean);
+    if (problem) return setError(problem);
+    if (files.length + chosen.length > MAX_FILES) return setError(`Attach at most ${MAX_FILES} files`);
+    setError(null);
+    setFiles([...files, ...chosen]);
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -150,11 +188,14 @@ function RaiseModal({
     if (description.trim().length < 3) return setError("Describe the problem (at least 3 characters)");
     setSaving(true);
     try {
-      const r = await call<{ complaint: { complaintNumber: number } }>("/api/resident/complaints", {
+      const r = await call<{ complaint: { id: string; complaintNumber: number } }>("/api/resident/complaints", {
         body: { categoryId, title: title.trim(), description: description.trim(), location: location.trim() || null, visibility },
         loginPath,
       });
+      const failed = await sendFiles(r.complaint.id, files, loginPath);
       toast.success(`Complaint #${r.complaint.complaintNumber} sent to ${visibility === "everyone" ? "everyone" : "the society staff"}`);
+      // The complaint itself is saved: a file that failed can be added again from it.
+      if (failed.length) toast.error(`Not attached. Open the complaint to try again. ${failed.join("; ")}`);
       onSaved();
     } catch (err) {
       setError(errMsg(err));
@@ -208,6 +249,40 @@ function RaiseModal({
         <Field label="Place (optional)">
           <input className={inputCls} value={location} onChange={(e) => setLocation(e.target.value)} maxLength={200} placeholder="e.g. B wing lift" />
         </Field>
+        <div className="space-y-2">
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept={ACCEPT}
+            className="hidden"
+            onChange={(e) => {
+              addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <Button type="button" variant="secondary" onClick={() => fileRef.current?.click()} disabled={saving || files.length >= MAX_FILES}>
+            <Paperclip className="w-3.5 h-3.5" /> Add photos or PDF
+          </Button>
+          <p className="text-[11px] text-zinc-500">
+            Up to {MAX_FILES} files. {visibility === "everyone" ? "All flats can see them." : "Only staff can see them."}
+          </p>
+          {files.map((f, i) => (
+            <div key={i} className="flex items-center gap-2 text-xs">
+              <span className="truncate">{f.name}</span>
+              <span className="text-zinc-400 shrink-0">{fileSize(f.size)}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${f.name}`}
+                disabled={saving}
+                onClick={() => setFiles(files.filter((_, j) => j !== i))}
+                className="ml-auto text-zinc-400 hover:text-red-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancel
@@ -250,10 +325,26 @@ interface Detail {
   complaint: ResidentComplaintRow & { mine: boolean; description: string; location: string | null; resolutionNotes: string | null };
   comments: Array<{ id: string; body: string; author: string; createdAt: string }>;
   history: Array<{ id: string; event: string; fromStatus: Status | null; toStatus: Status | null; note: string | null; createdAt: string }>;
+  attachments: Array<{ id: string; fileName: string; mimeType: string; sizeBytes: number }>;
+  canAttach: boolean;
 }
 
 function ComplaintModal({ id, loginPath, onClose }: { id: string; loginPath: string; onClose: () => void }) {
-  const { data, error } = useLoad<Detail>(`/api/resident/complaints/${id}`, loginPath);
+  const { data, error, reload } = useLoad<Detail>(`/api/resident/complaints/${id}`, loginPath);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [sending, setSending] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+
+  async function attach(f: File) {
+    const problem = fileProblem(f);
+    setFileError(problem);
+    if (problem) return;
+    setSending(true);
+    const failed = await sendFiles(id, [f], loginPath);
+    setFileError(failed[0] ?? null);
+    setSending(false);
+    reload();
+  }
   const c = data?.complaint;
   return (
     <Modal title={c ? `Complaint #${c.complaintNumber}` : "Complaint"} icon={<MessageSquareWarning className="w-4 h-4 text-emerald-600" />} onClose={onClose} wide>
@@ -279,6 +370,54 @@ function ComplaintModal({ id, loginPath, onClose }: { id: string; loginPath: str
               <div className="font-semibold text-emerald-800 dark:text-emerald-300 mb-1">Resolution</div>
               {c.resolutionNotes}
             </div>
+          )}
+          {(data.attachments.length > 0 || data.canAttach) && (
+            <section className="space-y-2">
+              <h3 className="font-bold flex items-center gap-1.5">
+                <Paperclip className="w-3.5 h-3.5" /> Photos and files
+              </h3>
+              <ErrorBanner message={fileError} />
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                {data.attachments.map((a) => (
+                  <a
+                    key={a.id}
+                    href={`/api/resident/complaints/${id}/attachments/${a.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`${a.fileName} (${fileSize(a.sizeBytes)})`}
+                    className="aspect-square rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden flex flex-col items-center justify-center gap-1 p-1 text-center"
+                  >
+                    {a.mimeType.startsWith("image/") ? (
+                      // eslint-disable-next-line @next/next/no-img-element -- private file behind the resident's session
+                      <img src={`/api/resident/complaints/${id}/attachments/${a.id}`} alt={a.fileName} loading="lazy" className="w-full h-full object-cover rounded-lg" />
+                    ) : (
+                      <>
+                        <FileText className="w-6 h-6 text-zinc-400" />
+                        <span className="w-full truncate text-[10px]">{a.fileName}</span>
+                      </>
+                    )}
+                  </a>
+                ))}
+              </div>
+              {data.canAttach && (
+                <>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept={ACCEPT}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void attach(f);
+                    }}
+                  />
+                  <Button variant="secondary" onClick={() => fileRef.current?.click()} loading={sending}>
+                    <Plus className="w-3.5 h-3.5" /> Add photo or PDF
+                  </Button>
+                </>
+              )}
+            </section>
           )}
           {data.comments.length > 0 && (
             <section className="space-y-2">

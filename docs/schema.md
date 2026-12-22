@@ -400,7 +400,7 @@ New societies get the categories and the role from `lib/services/roles/standard.
 | `auth_sessions` | Staff and platform refresh sessions | `refresh_token_hash` and `previous_token_hash` (SHA-256 only), `rotated_at`, `credential_version`, `expires_at`, `revoked_at`, `revoke_reason`; staff sessions carry `society_id` |
 | `resident_sessions` (extended) | Resident refresh sessions | same rotation columns |
 | `app_error_events` | Server errors | `request_id`, `source`, `method`, `path`, `route`, `error_name`, scrubbed `message`, `society_id`; purged after 30 days |
-| `attachments` (existing) | Files | now also `entity_type` complaint (max 10 each) and notice (max 5 each), stored under `societies/{societyId}/complaints|notices/{id}/` |
+| `attachments` (existing) | Files | now also `entity_type` complaint (max 10 each) and notice (max 5 each), photos and PDFs compressed on upload (`lib/services/documents/compress-pdf.ts`; signed, protected or damaged PDFs are stored as uploaded), stored under `societies/{societyId}/complaints|notices/{id}/` |
 
 **Complaints** (`lib/services/complaints/complaints.ts`, routes under `/api/admin/complaints`):
 - Permissions:
@@ -419,8 +419,8 @@ New societies get the categories and the role from `lib/services/roles/standard.
 - A closed complaint is frozen: no edits, comments, files or reassignment until reopened.
 - The assignee must be active staff of the same society holding `complaints.resolve`, or a system admin.
 - The assignee, the person who recorded the complaint and the flat (when residents may see complaints) are notified. Every action is audit-logged.
-- Residents (`/api/resident/complaints`) see their own flat's complaints only while the society setting `resident_complaints_visible` is on, with public comments and public history only: no internal notes, staff names, phone numbers or files. They also see complaints other flats raised for everyone, with that flat's number.
-- Residents raise complaints with `POST /api/resident/complaints` (`visibility`: `staff` or `everyone`; the flat comes from the session; at most 10 per flat in 24 hours). Staff who can assign or resolve are notified, and every other flat too when it is for everyone. Its flat and origin (`reported_via` = `portal`) cannot be changed.
+- Residents (`/api/resident/complaints`) see their own flat's complaints only while the society setting `resident_complaints_visible` is on, with public comments and public history only: no internal notes, staff names, phone numbers or staff files. They also see complaints other flats raised for everyone, with that flat's number.
+- Residents raise complaints with `POST /api/resident/complaints` (`visibility`: `staff` or `everyone`; the flat comes from the session; at most 10 per flat in 24 hours). They can attach up to 5 photos / PDFs to their own open complaint (`/api/resident/complaints/[id]/attachments`, stored with `category` = `resident`); whoever may read the complaint sees those files, while staff files stay staff-only. Staff who can assign or resolve are notified, and every other flat too when it is for everyone. Its flat and origin (`reported_via` = `portal`) cannot be changed.
 - `POST /api/admin/complaints/[id]/hide` (`complaints.assign`) makes a complaint raised for everyone visible to staff and its own flat only, and removes the other flats' notifications of it. Staff cannot widen visibility.
 
 **Notices** (`lib/services/notices/notices.ts`, `/api/admin/notices`, `/api/resident/notices`):
