@@ -322,14 +322,15 @@ DROP TRIGGER IF EXISTS payment_allocations_guard ON payment_allocations;
 CREATE TRIGGER payment_allocations_guard BEFORE UPDATE OR DELETE ON payment_allocations
   FOR EACH ROW EXECUTE FUNCTION trg_allocations_guard();
 
--- Over-allocation guard, checked at COMMIT: a payment cannot allocate more than its amount and a
+-- Over-allocation guard, checked at COMMIT: a payment cannot allocate more than its amount
+-- (plus the full-year discount it earned: payment_capacity, defined below) and a
 -- demand cannot receive more principal/interest than it billed.
 CREATE OR REPLACE FUNCTION trg_allocations_limits() RETURNS trigger AS $$
 DECLARE
   p_amount numeric; p_alloc numeric;
   d RECORD; d_p numeric; d_i numeric;
 BEGIN
-  SELECT amount INTO p_amount FROM payments WHERE society_id = NEW.society_id AND id = NEW.payment_id;
+  p_amount := payment_capacity(NEW.society_id, NEW.payment_id);
   SELECT COALESCE(SUM(allocated_amount), 0) INTO p_alloc FROM payment_allocations
     WHERE society_id = NEW.society_id AND payment_id = NEW.payment_id AND reversed_at IS NULL;
   IF p_alloc > p_amount THEN
@@ -398,6 +399,7 @@ BEGIN
      OR NEW.bill_date IS DISTINCT FROM OLD.bill_date
      OR NEW.billing_year IS DISTINCT FROM OLD.billing_year
      OR NEW.billing_month IS DISTINCT FROM OLD.billing_month
+     OR NEW.period_months IS DISTINCT FROM OLD.period_months
      OR NEW.demand_type IS DISTINCT FROM OLD.demand_type
      OR NEW.extra_reason IS DISTINCT FROM OLD.extra_reason
      OR NEW.unit_usage IS DISTINCT FROM OLD.unit_usage
@@ -540,3 +542,158 @@ CREATE TABLE IF NOT EXISTS maintenance_unit_overrides (
   CONSTRAINT maintenance_unit_overrides_reason_chk CHECK (length(btrim(reason)) BETWEEN 3 AND 500)
 );
 CREATE INDEX IF NOT EXISTS maintenance_unit_overrides_society_idx ON maintenance_unit_overrides (society_id, flat_id);
+
+-- ============================================================================
+-- Billing frequency: a society bills every 1, 3, 6 or 12 months. A regular bill covers
+-- period_months whole months starting at (billing_year, billing_month); every bill issued before
+-- this existed covers one month (the default), so monthly societies are unaffected.
+-- ============================================================================
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+ALTER TABLE society_settings ADD COLUMN IF NOT EXISTS billing_frequency_months integer NOT NULL DEFAULT 1;
+ALTER TABLE maintenance_billing_runs ADD COLUMN IF NOT EXISTS period_months integer NOT NULL DEFAULT 1;
+ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS period_months integer NOT NULL DEFAULT 1;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'society_settings_billing_frequency_chk') THEN
+    ALTER TABLE society_settings ADD CONSTRAINT society_settings_billing_frequency_chk
+      CHECK (billing_frequency_months IN (1, 3, 6, 12));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_billing_runs_period_chk') THEN
+    ALTER TABLE maintenance_billing_runs ADD CONSTRAINT maintenance_billing_runs_period_chk
+      CHECK (period_months IN (1, 3, 6, 12) AND (run_type = 'regular' OR period_months = 1));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_demands_period_chk') THEN
+    ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_period_chk
+      CHECK (period_months IN (1, 3, 6, 12) AND (demand_type = 'regular' OR period_months = 1));
+  END IF;
+  -- No month of a flat is ever covered by two live regular bills, whatever their lengths.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_demands_no_overlap') THEN
+    ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_no_overlap
+      EXCLUDE USING gist (
+        society_id WITH =,
+        flat_id WITH =,
+        int4range(billing_year * 12 + billing_month, billing_year * 12 + billing_month + period_months) WITH &&
+      ) WHERE (status <> 'cancelled' AND demand_type = 'regular');
+  END IF;
+END $$;
+
+-- ============================================================================
+-- Paying ahead, and the optional full-year discount.
+-- pay_ahead: the head is part of the amount members pay ahead (untick for variable charges such as
+-- metered water). year_discount: the full-year discount is worked out on this head too.
+-- ============================================================================
+ALTER TABLE maintenance_heads ADD COLUMN IF NOT EXISTS pay_ahead boolean NOT NULL DEFAULT true;
+ALTER TABLE maintenance_heads ADD COLUMN IF NOT EXISTS year_discount boolean NOT NULL DEFAULT true;
+
+-- One offer per society and year (12 months from starts_on). No row = no discount (the default).
+CREATE TABLE IF NOT EXISTS maintenance_year_offers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+  starts_on date NOT NULL,
+  last_payment_date date NOT NULL,
+  discount_type varchar(16) NOT NULL,
+  value numeric(14,2) NOT NULL,
+  is_active boolean NOT NULL DEFAULT true,
+  created_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT maintenance_year_offers_society_id_id_uq UNIQUE (society_id, id),
+  CONSTRAINT maintenance_year_offers_society_year_uq UNIQUE (society_id, starts_on),
+  CONSTRAINT maintenance_year_offers_type_chk CHECK (discount_type IN ('percent','fixed','months_free')),
+  CONSTRAINT maintenance_year_offers_value_chk CHECK (
+    value > 0 AND (discount_type <> 'percent' OR value <= 100)
+    AND (discount_type <> 'months_free' OR (value <= 11 AND value = trunc(value)))),
+  CONSTRAINT maintenance_year_offers_dates_chk CHECK (
+    EXTRACT(DAY FROM starts_on) = 1 AND last_payment_date >= starts_on
+    AND last_payment_date < (starts_on + interval '1 year'))
+);
+
+-- A discount given: an extra credit in the flat's advance, tied to the payment that earned it.
+-- Its terms are kept with it, so later changes to the offer never alter it.
+CREATE TABLE IF NOT EXISTS maintenance_year_discounts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE RESTRICT,
+  offer_id uuid NOT NULL,
+  flat_id uuid NOT NULL,
+  payment_id uuid NOT NULL,
+  discount_type varchar(16) NOT NULL,
+  value numeric(14,2) NOT NULL,
+  eligible_amount numeric(14,2) NOT NULL,
+  amount numeric(14,2) NOT NULL,
+  journal_entry_id uuid NOT NULL,
+  created_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  reversed_at timestamptz,
+  reversal_journal_entry_id uuid,
+  CONSTRAINT maintenance_year_discounts_offer_fk FOREIGN KEY (society_id, offer_id)
+    REFERENCES maintenance_year_offers (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_year_discounts_flat_fk FOREIGN KEY (society_id, flat_id)
+    REFERENCES flats (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_year_discounts_payment_fk FOREIGN KEY (society_id, payment_id)
+    REFERENCES payments (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_year_discounts_journal_fk FOREIGN KEY (society_id, journal_entry_id)
+    REFERENCES journal_entries (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_year_discounts_reversal_fk FOREIGN KEY (society_id, reversal_journal_entry_id)
+    REFERENCES journal_entries (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_year_discounts_amount_chk CHECK (amount > 0 AND amount <= eligible_amount),
+  CONSTRAINT maintenance_year_discounts_reversal_chk CHECK ((reversed_at IS NULL) = (reversal_journal_entry_id IS NULL))
+);
+-- One live discount per flat and year.
+CREATE UNIQUE INDEX IF NOT EXISTS maintenance_year_discounts_live_uq
+  ON maintenance_year_discounts (society_id, offer_id, flat_id) WHERE reversed_at IS NULL;
+CREATE INDEX IF NOT EXISTS maintenance_year_discounts_payment_idx ON maintenance_year_discounts (society_id, payment_id);
+CREATE INDEX IF NOT EXISTS maintenance_year_discounts_flat_idx ON maintenance_year_discounts (society_id, flat_id);
+
+CREATE OR REPLACE FUNCTION trg_year_discounts_guard() RETURNS trigger AS $$
+DECLARE p_flat uuid;
+BEGIN
+  IF current_setting('app.allow_ledger_purge', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'ACCOUNTING: a full-year discount cannot be deleted; reverse the payment instead';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    SELECT flat_id INTO p_flat FROM payments WHERE society_id = NEW.society_id AND id = NEW.payment_id;
+    IF p_flat IS DISTINCT FROM NEW.flat_id THEN
+      RAISE EXCEPTION 'ACCOUNTING: a full-year discount must be for the flat that paid';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.reversed_at IS NOT NULL
+     OR NEW.society_id IS DISTINCT FROM OLD.society_id OR NEW.offer_id IS DISTINCT FROM OLD.offer_id
+     OR NEW.flat_id IS DISTINCT FROM OLD.flat_id OR NEW.payment_id IS DISTINCT FROM OLD.payment_id
+     OR NEW.discount_type IS DISTINCT FROM OLD.discount_type OR NEW.value IS DISTINCT FROM OLD.value
+     OR NEW.eligible_amount IS DISTINCT FROM OLD.eligible_amount OR NEW.amount IS DISTINCT FROM OLD.amount
+     OR NEW.journal_entry_id IS DISTINCT FROM OLD.journal_entry_id THEN
+    RAISE EXCEPTION 'ACCOUNTING: a full-year discount is immutable (only reversal is allowed)';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS maintenance_year_discounts_guard ON maintenance_year_discounts;
+CREATE TRIGGER maintenance_year_discounts_guard BEFORE INSERT OR UPDATE OR DELETE ON maintenance_year_discounts
+  FOR EACH ROW EXECUTE FUNCTION trg_year_discounts_guard();
+
+-- What a payment can settle: its amount plus the live full-year discount it earned.
+CREATE OR REPLACE FUNCTION payment_capacity(p_society uuid, p_payment uuid) RETURNS numeric AS $$
+  SELECT p.amount + COALESCE((SELECT SUM(y.amount) FROM maintenance_year_discounts y
+                              WHERE y.society_id = p.society_id AND y.payment_id = p.id AND y.reversed_at IS NULL), 0)
+  FROM payments p WHERE p.society_id = p_society AND p.id = p_payment
+$$ LANGUAGE sql STABLE;
+
+-- Checked at COMMIT: a discount taken back must not leave its payment over-allocated.
+CREATE OR REPLACE FUNCTION trg_year_discounts_limits() RETURNS trigger AS $$
+BEGIN
+  IF (SELECT COALESCE(SUM(allocated_amount), 0) FROM payment_allocations
+      WHERE society_id = NEW.society_id AND payment_id = NEW.payment_id AND reversed_at IS NULL)
+     > payment_capacity(NEW.society_id, NEW.payment_id) THEN
+    RAISE EXCEPTION 'ACCOUNTING: payment over-allocated after the full-year discount changed';
+  END IF;
+  RETURN NULL;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS maintenance_year_discounts_limits ON maintenance_year_discounts;
+CREATE CONSTRAINT TRIGGER maintenance_year_discounts_limits
+  AFTER INSERT OR UPDATE ON maintenance_year_discounts
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION trg_year_discounts_limits();

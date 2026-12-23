@@ -36,6 +36,8 @@ interface Head {
   fundName: string | null;
   displayOrder: number;
   isActive: boolean;
+  payAhead: boolean;
+  yearDiscount: boolean;
 }
 
 export function HeadsPanel({
@@ -196,6 +198,8 @@ function HeadModal({
   const [target, setTarget] = useState(initialTarget);
   const [order, setOrder] = useState(String(head?.displayOrder ?? nextOrder));
   const [isActive, setIsActive] = useState(head?.isActive ?? true);
+  const [payAhead, setPayAhead] = useState(head?.payAhead ?? true);
+  const [yearDiscount, setYearDiscount] = useState(head?.yearDiscount ?? true);
   // Per-unit-type grid: for every type, an amount, "not charged" or "not set".
   const initialGrid = (): Record<string, { mode: RateMode; value: string }> => {
     const byType = new Map((head?.typeRates ?? []).map((r) => [r.unitTypeId, r.rate]));
@@ -262,6 +266,8 @@ function HeadModal({
       // A per-unit-type head takes its amounts from the grid; its single rate is not used.
       defaultRate: byType ? (head ? head.defaultRate : "0") : String(rate).trim(),
       displayOrder: ord,
+      payAhead,
+      yearDiscount,
       ...targetFields,
       ...(head ? { isActive } : {}),
     };
@@ -277,6 +283,8 @@ function HeadModal({
             defaultRate: head.defaultRate,
             displayOrder: head.displayOrder,
             isActive: head.isActive,
+            payAhead: head.payAhead,
+            yearDiscount: head.yearDiscount,
           };
           if (k === "accountId" || k === "fundId") continue;
           if (before[k] !== v) patch[k] = v;
@@ -412,6 +420,19 @@ function HeadModal({
               <input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} /> Active (included in new bills)
             </label>
           )}
+        </div>
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2 text-xs">
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={payAhead} onChange={(e) => setPayAhead(e.target.checked)} className="mt-0.5" />
+            <span>
+              Include when members pay ahead
+              <span className="block text-[11px] text-zinc-500">Untick for charges that change every time, like water.</span>
+            </span>
+          </label>
+          <label className={`flex items-start gap-2 ${payAhead ? "cursor-pointer" : "opacity-50"}`}>
+            <input type="checkbox" checked={payAhead && yearDiscount} disabled={!payAhead} onChange={(e) => setYearDiscount(e.target.checked)} className="mt-0.5" />
+            <span>Count in the full-year discount, if the society gives one</span>
+          </label>
         </div>
         {head && (
           <p className="text-[11px] text-zinc-500">Changes apply to bills generated from now on. Bills already issued are never changed.</p>

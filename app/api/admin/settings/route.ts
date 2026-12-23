@@ -5,6 +5,8 @@ import { db } from "@/db";
 import { societySettings } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
+import { AccountingError } from "@/lib/accounting/errors";
+import { assertCycleChangeAllowed, getBillingCycle, lockBillingRuns } from "@/lib/services/collections/billing-frequency";
 
 const updateSettingsSchema = z.object({
   financialYearStartMonth: z.number().int().min(1).max(12).default(4), // April
@@ -15,6 +17,8 @@ const updateSettingsSchema = z.object({
   residentComplaintsVisible: z.boolean().default(true),
   // Optional so older clients that omit it leave the current value unchanged.
   expenseMakerChecker: z.boolean().optional(),
+  // Months each regular bill covers. Optional for the same reason.
+  billingFrequencyMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]).optional(),
 });
 
 export async function GET(_request: NextRequest) {
@@ -68,33 +72,24 @@ export async function PUT(request: NextRequest) {
 
     const data = parsed.data;
 
-    const [settings] = await db
-      .select()
-      .from(societySettings)
-      .where(eq(societySettings.societyId, staff.societyId))
-      .limit(1);
-
-    let updated;
-    if (!settings) {
-      [updated] = await db
+    const updated = await db.transaction(async (tx) => {
+      // Takes turns with bill generation, so a run never sees the frequency change half-way.
+      await lockBillingRuns(tx, staff.societyId);
+      const before = await getBillingCycle(tx, staff.societyId);
+      const next = {
+        frequency: data.billingFrequencyMonths ?? before.frequency,
+        fyStartMonth: data.financialYearStartMonth,
+      };
+      if (next.frequency !== before.frequency || next.fyStartMonth !== before.fyStartMonth) {
+        await assertCycleChangeAllowed(tx, staff.societyId, next);
+      }
+      const [row] = await tx
         .insert(societySettings)
-        .values({
-          societyId: staff.societyId,
-          ...data,
-          currencyCode: "INR",
-          updatedAt: new Date(),
-        })
+        .values({ societyId: staff.societyId, ...data, currencyCode: "INR", updatedAt: new Date() })
+        .onConflictDoUpdate({ target: societySettings.societyId, set: { ...data, updatedAt: new Date() } })
         .returning();
-    } else {
-      [updated] = await db
-        .update(societySettings)
-        .set({
-          ...data,
-          updatedAt: new Date(),
-        })
-        .where(eq(societySettings.societyId, staff.societyId))
-        .returning();
-    }
+      return row;
+    });
 
     await logSocietyAction({
       societyId: staff.societyId,
@@ -109,6 +104,7 @@ export async function PUT(request: NextRequest) {
     return Response.json({ success: true, settings: updated });
   } catch (error) {
     if (error instanceof AuthenticationError) return Response.json({ error: error.message }, { status: 401 });
+    if (error instanceof AccountingError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
     if (error instanceof AuthorizationError) return Response.json({ error: error.message }, { status: 403 });
     console.error("PUT /api/admin/settings error:", error);
     return Response.json({ error: "Internal server error" }, { status: 500 });

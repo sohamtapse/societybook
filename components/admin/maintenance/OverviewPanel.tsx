@@ -20,6 +20,7 @@ interface Row {
   overdueBills: number;
   pendingVerification: number;
   pendingAmount: string;
+  paidUpTo: string | null;
 }
 interface Data {
   asOf: string;
@@ -28,6 +29,7 @@ interface Data {
   summary: {
     collectedThisMonth: string;
     billedThisMonth: string;
+    currentPeriodLabel: string | null;
     pendingVerificationCount: number;
     pendingVerificationAmount: string;
   };
@@ -107,7 +109,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
           label="Collected this month"
           value={inr(data.summary.collectedThisMonth)}
           tone="emerald"
-          hint={`Billed this month ${inr(data.summary.billedThisMonth)}`}
+          hint={`Billed ${data.summary.currentPeriodLabel ? `for ${data.summary.currentPeriodLabel}` : "this month"} ${inr(data.summary.billedThisMonth)}`}
           icon={<CalendarCheck className="w-3.5 h-3.5" />}
         />
         <StatCard
@@ -172,6 +174,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
                 <th className={`${thCls} text-right`}>Advance</th>
                 <th className={`${thCls} text-right`}>Net due</th>
                 <th className={`${thCls} text-right`}>Overdue</th>
+                <th className={thCls}>Paid up to</th>
                 <th className={thCls}></th>
               </tr>
             </thead>
@@ -193,6 +196,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
                       "—"
                     )}
                   </td>
+                  <td className={`${tdCls} whitespace-nowrap`}>{r.paidUpTo ?? "—"}</td>
                   <td className={`${tdCls} text-right whitespace-nowrap`}>
                     {r.pendingVerification > 0 && (
                       <span className="mr-2 text-[10px] font-semibold text-amber-600" title={`${inr(r.pendingAmount)} awaiting verification`}>
@@ -219,6 +223,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
                 <td className={`${tdCls} ${numCls}`}>{inr(data.totals.advance)}</td>
                 <td className={`${tdCls} ${numCls}`}>{inr(data.totals.net)}</td>
                 <td className={`${tdCls} ${numCls}`}>{inr(data.totals.overdue)}</td>
+                <td className={tdCls}></td>
                 <td className={tdCls}></td>
               </tr>
             </tfoot>

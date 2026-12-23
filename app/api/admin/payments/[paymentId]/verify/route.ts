@@ -46,6 +46,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       voucherNumber: result.confirmation?.voucherNumber ?? null,
       allocated: result.confirmation?.allocated ?? null,
       advance: result.confirmation?.advance ?? null,
+      yearDiscount: result.confirmation?.yearDiscount ?? null,
     });
   } catch (error) {
     return accountingErrorResponse(error, "POST /api/admin/payments/[paymentId]/verify");

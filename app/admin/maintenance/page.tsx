@@ -31,7 +31,11 @@ export default async function AdminMaintenancePage() {
     listFunds(staff.societyId),
     getFlatLabels(db, staff.societyId),
     db
-      .select({ rate: societySettings.overdueInterestRateAnnual })
+      .select({
+        rate: societySettings.overdueInterestRateAnnual,
+        frequency: societySettings.billingFrequencyMonths,
+        fyStartMonth: societySettings.financialYearStartMonth,
+      })
       .from(societySettings)
       .where(eq(societySettings.societyId, staff.societyId))
       .limit(1),
@@ -57,6 +61,8 @@ export default async function AdminMaintenancePage() {
         .map((a) => ({ id: a.id, code: a.code, name: a.name, requiresFund: a.requiresFund, systemKey: a.systemKey }))}
       funds={funds.filter((f) => f.isActive).map((f) => ({ id: f.id, name: f.name, controlAccountId: f.controlAccountId }))}
       defaultInterestRate={settings?.rate ?? "0.00"}
+      billingFrequency={settings?.frequency ?? 1}
+      fyStartMonth={settings?.fyStartMonth ?? 4}
       accountingReady={accounts.length > 0}
       perms={{
         canGenerate: can("maintenance.generate"),

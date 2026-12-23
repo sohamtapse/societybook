@@ -19,6 +19,15 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { useConfirm } from "@/components/ui/confirm";
 import { MONTHS, call, errMsg, fmtDate, inr, newIdempotencyKey, todayIndia, useLoad } from "@/components/collections/shared";
+import {
+  FREQUENCY_LABEL,
+  fromMonthIndex,
+  monthIndexOfDate,
+  periodLabel,
+  periodStart,
+  periodStartMonths,
+  toFrequency,
+} from "@/lib/services/collections/period";
 import type { MaintPanelProps } from "./MaintenanceClient";
 
 interface Head {
@@ -33,6 +42,7 @@ type BillType = "regular" | "supplementary";
 interface Plan {
   billType: BillType;
   reason: string | null;
+  periodMonths: number;
   periodLabel: string;
   billDate: string;
   dueDate: string;
@@ -45,6 +55,7 @@ interface Plan {
     principal: string;
     overduePrincipal: string;
     interest: string;
+    interestMonths: number;
     total: string;
     existingBills: string[];
   }>;
@@ -55,6 +66,7 @@ interface Run {
   id: string;
   billingYear: number;
   billingMonth: number;
+  periodMonths: number;
   billDate: string;
   dueDate: string;
   demandCount: number;
@@ -69,6 +81,7 @@ interface GenerateResult {
   replay: boolean;
   skipped: Plan["skipped"];
   advancesApplied: string;
+  yearDiscounts: { flats: number; total: string };
 }
 
 function addDays(iso: string, days: number): string {
@@ -77,7 +90,13 @@ function addDays(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelProps & { defaultInterestRate: string }) {
+export function GeneratePanel({
+  flats,
+  goTo,
+  defaultInterestRate,
+  billingFrequency,
+  fyStartMonth,
+}: MaintPanelProps & { defaultInterestRate: string; billingFrequency: number; fyStartMonth: number }) {
   const toast = useToast();
   const askConfirm = useConfirm();
   const today = todayIndia();
@@ -86,8 +105,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
   const heads = headsLoad.data?.heads ?? null;
   const runsLoad = useLoad<{ runs: Run[] }>("/api/admin/maintenance/runs");
   const runs = runsLoad.data?.runs ?? [];
-  const [year, setYear] = useState(Number(today.slice(0, 4)));
-  const [month, setMonth] = useState(Number(today.slice(5, 7)));
+  // Regular bills start on the society's billing period; extra bills are for a single month.
+  const frequency = toFrequency(billingFrequency);
+  const current = fromMonthIndex(periodStart(monthIndexOfDate(today), frequency, fyStartMonth));
+  const [year, setYear] = useState(current.year);
+  const [month, setMonth] = useState(current.month);
   const [billDate, setBillDate] = useState(today);
   const [dueDate, setDueDate] = useState(addDays(today, 15));
   // null = every active head (the default until the user unticks one).
@@ -145,6 +167,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
     return {
       billingYear: year,
       billingMonth: month,
+      periodMonths: frequency,
       billDate,
       dueDate,
       // Send headIds only when a subset is chosen; "all active heads" is the default.
@@ -165,6 +188,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
     setResult(null);
     // Extra bills start with no heads ticked so the charge is chosen on purpose; regular bills use all.
     setHeadSel(t === "supplementary" ? [] : null);
+    if (frequency > 1) {
+      const m = t === "supplementary" ? fromMonthIndex(monthIndexOfDate(today)) : current;
+      setYear(m.year);
+      setMonth(m.month);
+    }
   }
 
   function validate(): string | null {
@@ -230,7 +258,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
       toast.success(
         r.replay
           ? "These bills were already generated (no duplicates were created)."
-          : `${r.run.demandCount} ${r.run.runType === "supplementary" ? "extra " : ""}bills generated for ${MONTHS[r.run.billingMonth - 1]} ${r.run.billingYear}.`
+          : `${r.run.demandCount} ${r.run.runType === "supplementary" ? "extra " : ""}bills generated for ${periodLabel(r.run.billingYear, r.run.billingMonth, r.run.periodMonths)}.`
       );
       runsLoad.reload();
     } catch (e) {
@@ -260,8 +288,13 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
               <div className="font-semibold text-sm flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
                 {result.run.demandCount} {result.run.runType === "supplementary" ? "extra " : ""}bills · {inr(result.run.totalAmount)} ·{" "}
-                {MONTHS[result.run.billingMonth - 1]} {result.run.billingYear}
+                {periodLabel(result.run.billingYear, result.run.billingMonth, result.run.periodMonths)}
               </div>
+              {result.yearDiscounts.flats > 0 && (
+                <div>
+                  {result.yearDiscounts.flats} flat(s) had already paid the full year and got their discount, {inr(result.yearDiscounts.total)} in all.
+                </div>
+              )}
               {result.advancesApplied !== "0.00" && <div>Advances of {inr(result.advancesApplied)} were used against these bills.</div>}
               {result.skipped.length > 0 && <div>{result.skipped.length} flat(s) were skipped (see the preview reasons).</div>}
             </div>
@@ -275,7 +308,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
           <div role="radiogroup" aria-label="Kind of bill" className="inline-flex p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 gap-1">
             {(
               [
-                { id: "regular", label: "Regular monthly bills", icon: Sparkles },
+                { id: "regular", label: `Regular ${FREQUENCY_LABEL[frequency].toLowerCase()} bills`, icon: Sparkles },
                 { id: "supplementary", label: "Extra bill", icon: PlusCircle },
               ] as const
             ).map((t) => {
@@ -301,21 +334,29 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
           <p className="text-[11px] text-zinc-500">
             {extra
               ? "A one-off charge (e.g. an electricity share or a repair) for a month that may already have its regular bill. It is charged in addition, needs a reason that is printed on the bill, and carries no interest."
-              : "The month's bill for each flat. A flat gets one regular bill per month; for a one-off extra charge, use Extra bill."}
+              : frequency === 1
+                ? "The month's bill for each flat. A flat gets one regular bill per month; for a one-off extra charge, use Extra bill."
+                : `One bill per flat for ${frequency} months, at ${frequency} times the monthly charges. No month is ever billed twice; for a one-off extra charge, use Extra bill. The frequency is set in Society Settings.`}
           </p>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Field label="Billing month">
+          <Field label={extra || frequency === 1 ? "Billing month" : "Billing period"}>
             <select value={month} onChange={(e) => setMonth(Number(e.target.value))} className={inputCls}>
-              {MONTHS.map((m, i) => (
-                <option key={m} value={i + 1}>
-                  {m}
-                </option>
-              ))}
+              {extra || frequency === 1
+                ? MONTHS.map((m, i) => (
+                    <option key={m} value={i + 1}>
+                      {m}
+                    </option>
+                  ))
+                : periodStartMonths(frequency, fyStartMonth).map((m) => (
+                    <option key={m} value={m}>
+                      {periodLabel(year || current.year, m, frequency)}
+                    </option>
+                  ))}
             </select>
           </Field>
-          <Field label="Year">
+          <Field label={extra || frequency === 1 ? "Year" : "Year it starts in"}>
             <input
               type="number"
               min={2000}
@@ -365,6 +406,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                   <span className="font-mono text-zinc-500">
                     {inr(h.defaultRate)}
                     {h.calculationMethod === "per_sqft" ? " / sq ft" : " / flat"}
+                    {!extra && frequency > 1 && " / month"}
                   </span>
                 </label>
               ))}
@@ -419,7 +461,11 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
               </label>
             )}
             {!extra && chargeInterest && (
-              <Field label="Interest rate (% per year)" hint="Simple interest for one month on unpaid principal of bills already past their due date.">
+              <Field label="Interest rate (% per year)" hint={
+                  frequency === 1
+                    ? "Simple interest for one month on unpaid principal of bills already past their due date."
+                    : "Simple interest on principal past its due date, for each month it was late since the flat's last bill."
+                }>
                 <input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className={`${inputCls} w-32`} />
               </Field>
             )}
@@ -519,7 +565,10 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                         </td>
                       )}
                       <td className={`${tdCls} ${numCls}`}>{b.overduePrincipal === "0.00" ? "—" : inr(b.overduePrincipal)}</td>
-                      <td className={`${tdCls} ${numCls}`}>{b.interest === "0.00" ? "—" : inr(b.interest)}</td>
+                      <td className={`${tdCls} ${numCls}`}>
+                        {b.interest === "0.00" ? "—" : inr(b.interest)}
+                        {b.interestMonths > 1 && <span className="block text-[10px] text-zinc-400">{b.interestMonths} months</span>}
+                      </td>
                       <td className={`${tdCls} ${numCls} font-semibold`}>{inr(b.total)}</td>
                     </tr>
                   ))}
@@ -557,7 +606,7 @@ export function GeneratePanel({ flats, goTo, defaultInterestRate }: MaintPanelPr
                 <tr key={r.id}>
                   <td className={tdCls}>
                     <div className="flex items-center gap-1.5">
-                      {MONTHS[r.billingMonth - 1]} {r.billingYear}
+                      {periodLabel(r.billingYear, r.billingMonth, r.periodMonths)}
                       {r.runType === "supplementary" && <Badge tone="violet">Extra</Badge>}
                     </div>
                     {r.runType === "supplementary" && r.notes && <div className="text-[10px] text-zinc-500 max-w-xs truncate">{r.notes}</div>}

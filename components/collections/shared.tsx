@@ -19,6 +19,8 @@ export interface Demand {
   demandNumber: string;
   billingMonth: number;
   billingYear: number;
+  /** Months the bill covers. */
+  periodMonths: number;
   periodLabel: string;
   billDate: string;
   dueDate: string;

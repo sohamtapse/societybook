@@ -61,6 +61,7 @@ export async function POST(request: NextRequest) {
         voucherNumber: result.confirmation?.voucherNumber ?? null,
         allocated: result.confirmation?.allocated ?? null,
         advance: result.confirmation?.advance ?? null,
+        yearDiscount: result.confirmation?.yearDiscount ?? null,
       },
       { status: result.replay ? 200 : 201 }
     );

@@ -93,7 +93,7 @@ Every `db/sql/*.sql` file is idempotent (safe to run again). For each release, r
 the milestones that are new since the last deploy, then deploy the code:
 
 ```bash
-npm run db:collections                # re-apply after billing changes (e.g. extra bills, unit types, special amounts)
+npm run db:collections                # re-apply after billing changes (e.g. extra bills, unit types, special amounts, billing frequency, full-year discount)
 npm run db:m8                         # e.g. upgrading from Milestone 7 to 8
 npx tsx scripts/seed.ts               # adds any new permissions; safe to repeat
 npx tsx scripts/check-schema-drift.ts

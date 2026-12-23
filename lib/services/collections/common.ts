@@ -21,10 +21,6 @@ export const MONTH_NAMES = [
   "July", "August", "September", "October", "November", "December",
 ];
 
-export function monthLabel(year: number, month: number): string {
-  return `${MONTH_NAMES[month - 1]} ${year}`;
-}
-
 export const SYSTEM_KEYS = [
   "cash",
   "bank",

@@ -94,12 +94,36 @@ export async function runIntegrityChecks(societyId?: string): Promise<CheckResul
     },
     {
       name: "payment_over_allocation",
-      description: "A payment's live allocations never exceed the payment",
+      description: "A payment's live allocations never exceed the payment (plus its full-year discount)",
       query: sql`
         SELECT p.society_id, p.id, p.amount, sum(a.allocated_amount) AS allocated
         FROM payments p JOIN payment_allocations a ON a.society_id = p.society_id AND a.payment_id = p.id AND a.reversed_at IS NULL
         WHERE true ${only("p.society_id")}
-        GROUP BY p.society_id, p.id HAVING sum(a.allocated_amount) > p.amount`,
+        GROUP BY p.society_id, p.id HAVING sum(a.allocated_amount) > payment_capacity(p.society_id, p.id)`,
+    },
+    {
+      name: "overlapping_bills",
+      description: "No month of a flat is covered by two live regular bills",
+      query: sql`
+        SELECT a.society_id, a.flat_id, a.demand_number, b.demand_number AS other
+        FROM maintenance_demands a JOIN maintenance_demands b
+          ON b.society_id = a.society_id AND b.flat_id = a.flat_id AND b.id > a.id
+         AND b.status <> 'cancelled' AND b.demand_type = 'regular'
+         AND a.billing_year * 12 + a.billing_month < b.billing_year * 12 + b.billing_month + b.period_months
+         AND b.billing_year * 12 + b.billing_month < a.billing_year * 12 + a.billing_month + a.period_months
+        WHERE a.status <> 'cancelled' AND a.demand_type = 'regular' ${only("a.society_id")}`,
+    },
+    {
+      name: "year_discounts",
+      description: "Full-year discounts belong to the flat that paid, are journalised, and end with their payment",
+      query: sql`
+        SELECT d.society_id, d.id, d.amount, p.status AS payment_status, je.status AS entry_status
+        FROM maintenance_year_discounts d
+        JOIN payments p ON p.society_id = d.society_id AND p.id = d.payment_id
+        JOIN journal_entries je ON je.society_id = d.society_id AND je.id = d.journal_entry_id
+        WHERE (p.flat_id <> d.flat_id
+           OR (d.reversed_at IS NULL AND (p.status <> 'approved' OR je.status <> 'posted'))
+           OR (d.reversed_at IS NOT NULL AND je.status <> 'reversed')) ${only("d.society_id")}`,
     },
     {
       name: "demand_over_collection",

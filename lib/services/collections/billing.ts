@@ -6,7 +6,6 @@ import {
   maintenanceBillingRuns,
   maintenanceDemandItems,
   maintenanceDemands,
-  maintenanceHeadRates,
   maintenanceHeads,
   paymentAllocations,
   payments,
@@ -24,15 +23,19 @@ import {
   getOpenFinancialYear,
   getSystemAccounts,
   lockFlats,
-  monthLabel,
+  MONTH_NAMES,
   reserveNumbers,
   todayIst,
   type FlatLabel,
 } from "./common";
 import { applyAdvancesForFlatInTx } from "./payments";
+import { grantYearDiscountsInTx } from "./year-discount";
 import { listHeadRates, replaceHeadRates, type TypeRateInput } from "./unit-types";
-import { normalHeadAmount, type CalculationMethod } from "./head-amount";
-import { loadOverrides } from "./unit-overrides";
+import type { CalculationMethod } from "./head-amount";
+import { loadChargeContext, monthlyLines, type LineMethod } from "./flat-charge";
+import { loadOverdueBases, type OverdueBase } from "./late-interest";
+import { getBillingCycle, lockBillingRuns } from "./billing-frequency";
+import { FREQUENCY_LABEL, monthIndex, periodLabel, periodStart, periodStartMonths } from "./period";
 
 // =============================================================================================
 // Maintenance heads
@@ -40,7 +43,7 @@ import { loadOverrides } from "./unit-overrides";
 
 export type { CalculationMethod } from "./head-amount";
 /** How a bill line was worked out: the head's method, or a special amount set for that unit. */
-export type LineMethod = CalculationMethod | "unit_override";
+export type { LineMethod } from "./flat-charge";
 
 /** Heads with, for heads charged per unit type, their rate per type (rate null = not charged). */
 export async function listHeads(societyId: string) {
@@ -63,6 +66,8 @@ function listHeadRows(societyId: string) {
       fundName: societyFunds.name,
       displayOrder: maintenanceHeads.displayOrder,
       isActive: maintenanceHeads.isActive,
+      payAhead: maintenanceHeads.payAhead,
+      yearDiscount: maintenanceHeads.yearDiscount,
     })
     .from(maintenanceHeads)
     .leftJoin(
@@ -133,6 +138,10 @@ export interface HeadInput {
   accountId?: string | null;
   fundId?: string | null;
   displayOrder?: number;
+  /** Part of the amount members pay ahead (default yes). */
+  payAhead?: boolean;
+  /** The full-year discount is worked out on this head too (default yes). */
+  yearDiscount?: boolean;
   /** Per-unit-type rates (replaces the head's whole list when given). */
   typeRates?: TypeRateInput[];
 }
@@ -158,6 +167,8 @@ export async function createHead(societyId: string, input: HeadInput) {
           incomeAccountId: target.accountId,
           fundId: target.fundId,
           displayOrder: input.displayOrder ?? 0,
+          payAhead: input.payAhead ?? true,
+          yearDiscount: input.yearDiscount ?? true,
         })
         .returning();
       if (input.typeRates) await replaceHeadRates(tx, societyId, h.id, input.typeRates);
@@ -189,6 +200,8 @@ export async function updateHead(
   if (patch.defaultRate !== undefined) set.defaultRate = parseRate(patch.defaultRate);
   if (patch.displayOrder !== undefined) set.displayOrder = patch.displayOrder;
   if (patch.isActive !== undefined) set.isActive = patch.isActive;
+  if (patch.payAhead !== undefined) set.payAhead = patch.payAhead;
+  if (patch.yearDiscount !== undefined) set.yearDiscount = patch.yearDiscount;
   if (patch.accountId !== undefined || patch.fundId !== undefined) {
     const t = await resolveHeadTarget(
       db,
@@ -225,7 +238,13 @@ export interface GenerateInput {
   societyId: string;
   userId: string;
   billingYear: number;
+  /** First month of the period; with longer frequencies it must be a month a period starts in. */
   billingMonth: number;
+  /**
+   * The period length the user was shown. Optional: when given and the society's frequency has
+   * changed since, the run is refused instead of billing a different amount.
+   */
+  periodMonths?: number;
   billDate: string;
   dueDate: string;
   flatIds?: string[];
@@ -237,7 +256,7 @@ export interface GenerateInput {
   notes?: string | null;
   idempotencyKey: string;
   /**
-   * regular (default): the month's bill, one per flat per month.
+   * regular (default): the period's bill; no month of a flat is billed twice.
    * supplementary: an extra bill for a month that may already be billed (one-off charges). It needs
    * the heads chosen explicitly and a reason, and never carries interest.
    */
@@ -258,7 +277,10 @@ export interface PlannedBill {
   items: Array<{
     headId: string;
     name: string;
+    /** For the whole period. */
     amount: string;
+    /** For one month (amount = monthly x months in the period). */
+    monthlyAmount: string;
     accountId: string;
     fundId: string | null;
     /** How the line was worked out (kept on the bill line). */
@@ -270,8 +292,10 @@ export interface PlannedBill {
   principal: string;
   overduePrincipal: string;
   interest: string;
+  /** Months of interest charged on this bill (monthly billing: at most 1). */
+  interestMonths: number;
   total: string;
-  /** Live bills this flat already has for the month (numbers), e.g. its regular bill. */
+  /** Live bills this flat already has in the period (numbers), e.g. its regular bill. */
   existingBills: string[];
 }
 
@@ -280,6 +304,7 @@ export interface BillingPlan {
   reason: string | null;
   billingYear: number;
   billingMonth: number;
+  periodMonths: number;
   periodLabel: string;
   billDate: string;
   dueDate: string;
@@ -304,7 +329,6 @@ function validateGenerateDates(i: Pick<GenerateInput, "billingYear" | "billingMo
   if (i.dueDate < i.billDate) throw new AccountingError("Due date cannot be before the bill date", "INVALID_DATE", 400);
 }
 
-/** Pure computation of what a run would bill. Used for the preview and (inside the lock) for posting. */
 /** Checks the extra-bill rules; returns the bill type and the trimmed reason. */
 function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "headIds" | "chargeInterest">) {
   const billType: BillType = input.billType ?? "regular";
@@ -325,10 +349,49 @@ function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "he
   return { billType, reason };
 }
 
+/** Months the run's bills cover, after checking the period start. Extra bills are for one month. */
+async function resolvePeriod(conn: DbOrTx, input: Pick<GenerateInput, "societyId" | "billingMonth" | "billingYear" | "periodMonths">, billType: BillType) {
+  if (billType === "supplementary") return 1;
+  const { frequency, fyStartMonth } = await getBillingCycle(conn, input.societyId);
+  if (input.periodMonths !== undefined && input.periodMonths !== frequency) {
+    throw new AccountingError(
+      `This society now bills ${FREQUENCY_LABEL[frequency].toLowerCase()}. Reload the page and preview the bills again`,
+      "FREQUENCY_CHANGED",
+      409
+    );
+  }
+  const start = monthIndex(input.billingYear, input.billingMonth);
+  if (periodStart(start, frequency, fyStartMonth) !== start) {
+    const starts = periodStartMonths(frequency, fyStartMonth).map((m) => MONTH_NAMES[m - 1]);
+    throw new AccountingError(
+      `This society bills ${FREQUENCY_LABEL[frequency].toLowerCase()}: a period starts in ${starts.join(", ")}`,
+      "INVALID_PERIOD",
+      422
+    );
+  }
+  return frequency;
+}
+
+/** Bills that cover any of the `months` months from month index `from`. */
+function coversMonths(from: number, months: number): SQL {
+  const start = sql`(${maintenanceDemands.billingYear} * 12 + ${maintenanceDemands.billingMonth} - 1)`;
+  return sql`${start} < ${from + months} AND ${start} + ${maintenanceDemands.periodMonths} > ${from}`;
+}
+
+function alreadyBilledReason(b: { number: string; year: number; month: number; months: number }, input: { billingYear: number; billingMonth: number }, periodMonths: number) {
+  if (b.year === input.billingYear && b.month === input.billingMonth && b.months === periodMonths) {
+    return `Already billed for this ${periodMonths === 1 ? "month" : "period"} (${b.number})`;
+  }
+  return `Already billed for ${periodMonths === 1 ? "this month" : "part of this period"} (${b.number}, ${periodLabel(b.year, b.month, b.months)})`;
+}
+
+/** Pure computation of what a run would bill. Used for the preview and (inside the lock) for posting. */
 export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idempotencyKey" | "userId">): Promise<BillingPlan> {
   validateGenerateDates(input);
   const { billType, reason } = validateBillType(input);
   const { societyId } = input;
+  const periodMonths = await resolvePeriod(conn, input, billType);
+  const label = periodLabel(input.billingYear, input.billingMonth, periodMonths);
 
   const headWhere: SQL[] = [eq(maintenanceHeads.societyId, societyId), eq(maintenanceHeads.isActive, true)];
   if (input.headIds?.length) headWhere.push(inArray(maintenanceHeads.id, input.headIds));
@@ -343,26 +406,7 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   if (input.headIds?.length && heads.length !== new Set(input.headIds).size) {
     throw new AccountingError("Some selected heads are missing or inactive", "INVALID_HEAD", 422);
   }
-  // Per-unit-type rates: head -> type -> rate (null = not charged for that type).
-  const typeRates = new Map<string, Map<string, string | null>>();
-  if (heads.some((h) => h.calculationMethod === "per_unit_type")) {
-    const rows = await conn
-      .select({
-        headId: maintenanceHeadRates.headId,
-        unitTypeId: maintenanceHeadRates.unitTypeId,
-        isApplicable: maintenanceHeadRates.isApplicable,
-        rate: maintenanceHeadRates.rate,
-      })
-      .from(maintenanceHeadRates)
-      .where(eq(maintenanceHeadRates.societyId, societyId));
-    for (const r of rows) {
-      if (!typeRates.has(r.headId)) typeRates.set(r.headId, new Map());
-      typeRates.get(r.headId)!.set(r.unitTypeId, r.isApplicable ? r.rate : null);
-    }
-  }
-
-  // Special amounts for single units (head|flat -> amount); they replace the head's normal amount.
-  const overrides = await loadOverrides(conn, societyId);
+  const charges = await loadChargeContext(conn, societyId, heads);
 
   const flats: FlatLabel[] = await getFlatLabels(conn, societyId, input.flatIds?.length ? input.flatIds : undefined);
   if (input.flatIds?.length && flats.length !== new Set(input.flatIds).size) {
@@ -371,19 +415,25 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   if (!flats.length) throw new AccountingError("This society has no flats to bill", "NO_FLATS", 422);
 
   const already = await conn
-    .select({ flatId: maintenanceDemands.flatId, number: maintenanceDemands.demandNumber, type: maintenanceDemands.demandType })
+    .select({
+      flatId: maintenanceDemands.flatId,
+      number: maintenanceDemands.demandNumber,
+      type: maintenanceDemands.demandType,
+      year: maintenanceDemands.billingYear,
+      month: maintenanceDemands.billingMonth,
+      months: maintenanceDemands.periodMonths,
+    })
     .from(maintenanceDemands)
     .where(
       and(
         eq(maintenanceDemands.societyId, societyId),
-        eq(maintenanceDemands.billingYear, input.billingYear),
-        eq(maintenanceDemands.billingMonth, input.billingMonth),
+        coversMonths(monthIndex(input.billingYear, input.billingMonth), periodMonths),
         sql`${maintenanceDemands.status} <> 'cancelled'`
       )
     );
-  // A regular bill is skipped when the flat already has its regular bill for the month; extra bills
+  // A regular bill is skipped when a regular bill already covers any month of the period; extra bills
   // never block it. An extra bill is allowed either way (the preview lists the existing bills).
-  const regularBilled = new Map(already.filter((a) => a.type === "regular").map((a) => [a.flatId, a.number]));
+  const regularBilled = new Map(already.filter((a) => a.type === "regular").map((a) => [a.flatId, a]));
   const existingByFlat = new Map<string, string[]>();
   for (const a of already) existingByFlat.set(a.flatId, [...(existingByFlat.get(a.flatId) ?? []), a.number]);
 
@@ -402,23 +452,9 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     if (rate.isNegative() || rate.gt(100)) throw new AccountingError("Interest rate must be 0–100% p.a.", "INVALID_RATE", 400);
   }
 
-  // Overdue principal per flat: unpaid principal of posted bills whose due date is before this bill date.
-  const overdueByFlat = new Map<string, Decimal>();
-  if (rate.gt(0)) {
-    const res = await conn.execute(sql`
-      SELECT d.flat_id, SUM(d.principal_amount - COALESCE(p.paid, 0))::text AS overdue
-      FROM maintenance_demands d
-      LEFT JOIN (
-        SELECT demand_id, SUM(principal_amount) AS paid FROM payment_allocations
-        WHERE society_id = ${societyId} AND reversed_at IS NULL AND demand_id IS NOT NULL
-        GROUP BY demand_id
-      ) p ON p.demand_id = d.id
-      WHERE d.society_id = ${societyId} AND d.status = 'posted' AND d.due_date < ${input.billDate}
-      GROUP BY d.flat_id`);
-    for (const r of res.rows as Array<{ flat_id: string; overdue: string }>) {
-      overdueByFlat.set(r.flat_id, money(r.overdue));
-    }
-  }
+  const overdueByFlat = rate.gt(0)
+    ? await loadOverdueBases(conn, societyId, input.billDate, periodMonths)
+    : new Map<string, OverdueBase>();
 
   const bills: PlannedBill[] = [];
   const skipped: BillingPlan["skipped"] = [];
@@ -427,63 +463,37 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   for (const f of flats) {
     const existing = billType === "regular" ? regularBilled.get(f.id) : undefined;
     if (existing) {
-      skipped.push({ flatId: f.id, flatLabel: f.label, reason: `Already billed for this month (${existing})` });
+      skipped.push({ flatId: f.id, flatLabel: f.label, reason: alreadyBilledReason(existing, input, periodMonths) });
       continue;
     }
-    const items: PlannedBill["items"] = [];
-    let problem: string | null = null;
-    for (const h of heads) {
-      const special = overrides.get(`${h.id}|${f.id}`);
-      if (special !== undefined) {
-        // A special amount replaces the head's normal amount (0 = not charged to this unit).
-        if (money(special).gt(0)) {
-          items.push({
-            headId: h.id,
-            name: h.name,
-            amount: fmt(money(special)),
-            accountId: h.incomeAccountId,
-            fundId: h.fundId,
-            method: "unit_override",
-            rate: fmt(money(special)),
-            quantity: null,
-            unitTypeName: f.unitTypeName,
-          });
-        }
-        continue;
-      }
-      const normal = normalHeadAmount(h, f, typeRates.get(h.id));
-      if (normal.kind === "problem") {
-        problem = normal.reason;
-        break;
-      }
-      if (normal.kind === "not_charged") continue;
-      if (money(normal.amount).gt(0)) {
-        items.push({
-          headId: h.id,
-          name: h.name,
-          amount: normal.amount,
-          accountId: h.incomeAccountId,
-          fundId: h.fundId,
-          method: normal.method,
-          rate: normal.rate,
-          quantity: normal.quantity,
-          unitTypeName: normal.method === "per_unit_type" ? f.unitTypeName : null,
-        });
-      }
-    }
+    const { lines, problem } = monthlyLines(charges, f);
     if (problem) {
       skipped.push({ flatId: f.id, flatLabel: f.label, reason: problem });
       continue;
     }
+    const items: PlannedBill["items"] = lines.map((l) => ({
+      headId: l.head.id,
+      name: l.head.name,
+      // Rounded per month first, so a quarter is exactly three monthly bills.
+      amount: fmt(money(l.amount).times(periodMonths)),
+      monthlyAmount: l.amount,
+      accountId: l.head.incomeAccountId,
+      fundId: l.head.fundId,
+      method: l.method,
+      rate: l.rate,
+      quantity: l.quantity,
+      unitTypeName: l.unitTypeName,
+    }));
     const principal = items.reduce((s, it) => s.plus(money(it.amount)), ZERO);
     if (principal.lte(0)) {
       skipped.push({ flatId: f.id, flatLabel: f.label, reason: "Nothing to bill (all heads are zero)" });
       continue;
     }
-    const overdue = overdueByFlat.get(f.id) ?? ZERO;
+    const base = overdueByFlat.get(f.id);
+    const overdue = base?.overdue ?? ZERO;
     // Simple monthly interest on overdue principal only (no interest on interest).
-    const interest = overdue.gt(0)
-      ? overdue.times(rate).dividedBy(1200).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+    const interest = base?.principalMonths.gt(0)
+      ? base.principalMonths.times(rate).dividedBy(1200).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       : ZERO;
     tp = tp.plus(principal);
     ti = ti.plus(interest);
@@ -496,6 +506,7 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
       principal: fmt(principal),
       overduePrincipal: fmt(overdue.gt(0) ? overdue : ZERO),
       interest: fmt(interest),
+      interestMonths: base?.months ?? 0,
       total: fmt(principal.plus(interest)),
       existingBills: (existingByFlat.get(f.id) ?? []).sort(),
     });
@@ -505,7 +516,8 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     reason,
     billingYear: input.billingYear,
     billingMonth: input.billingMonth,
-    periodLabel: monthLabel(input.billingYear, input.billingMonth),
+    periodMonths,
+    periodLabel: label,
     billDate: input.billDate,
     dueDate: input.dueDate,
     interestRateAnnual: fmt(rate),
@@ -533,10 +545,10 @@ export async function generateBills(input: GenerateInput) {
       if (prior.billingYear !== input.billingYear || prior.billingMonth !== input.billingMonth || prior.runType !== billType) {
         throw new AccountingError("idempotencyKey was already used for a different billing run", "IDEMPOTENCY_CONFLICT", 409);
       }
-      return { run: prior, replay: true, skipped: [], advancesApplied: "0.00" };
+      return { run: prior, replay: true, skipped: [], advancesApplied: "0.00", yearDiscounts: { flats: 0, total: "0.00" } };
     }
     // Serialise runs for the same society (two admins clicking "Generate" at once).
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${societyId + ":billing-run"}, 0))`);
+    await lockBillingRuns(tx, societyId);
 
     const candidateIds = (await getFlatLabels(tx, societyId, input.flatIds?.length ? input.flatIds : undefined)).map((f) => f.id);
     await lockFlats(tx, societyId, candidateIds);
@@ -560,6 +572,7 @@ export async function generateBills(input: GenerateInput) {
         financialYearId: fy.id,
         billingYear: input.billingYear,
         billingMonth: input.billingMonth,
+        periodMonths: plan.periodMonths,
         billDate: input.billDate,
         dueDate: input.dueDate,
         interestRateAnnual: plan.interestRateAnnual,
@@ -633,6 +646,7 @@ export async function generateBills(input: GenerateInput) {
             demandNumber: b.demandNumber,
             billingMonth: input.billingMonth,
             billingYear: input.billingYear,
+            periodMonths: plan.periodMonths,
             billDate: input.billDate,
             dueDate: input.dueDate,
             principalAmount: b.principal,
@@ -667,6 +681,19 @@ export async function generateBills(input: GenerateInput) {
       if (itemRows.length) await tx.insert(maintenanceDemandItems).values(itemRows);
     }
 
+    // Members who paid the year before it began get their full-year discount with its first bill.
+    let yearDiscounts = { flats: 0, total: "0.00" };
+    if (billType === "regular") {
+      const given = await grantYearDiscountsInTx(tx, {
+        societyId,
+        flatIds: plan.bills.map((b) => b.flatId),
+        date: input.billDate,
+        userId: input.userId,
+        acc,
+      });
+      yearDiscounts = { flats: given.size, total: fmt([...given.values()].reduce((s, v) => s.plus(money(v)), ZERO)) };
+    }
+
     // Use any credit balance (advance) the flats already hold against the new bills.
     let advancesApplied = ZERO;
     if (input.applyAdvances !== false) {
@@ -689,7 +716,7 @@ export async function generateBills(input: GenerateInput) {
       }
     }
 
-    return { run, replay: false, skipped: plan.skipped, advancesApplied: fmt(advancesApplied) };
+    return { run, replay: false, skipped: plan.skipped, advancesApplied: fmt(advancesApplied), yearDiscounts };
   });
 }
 
@@ -714,6 +741,7 @@ interface DemandRow {
   demand_number: string;
   billing_month: number;
   billing_year: number;
+  period_months: number;
   bill_date: string;
   due_date: string;
   principal_amount: string;
@@ -741,7 +769,8 @@ function decorate(r: DemandRow, labels: Map<string, string>, today: string) {
     demandNumber: r.demand_number,
     billingMonth: r.billing_month,
     billingYear: r.billing_year,
-    periodLabel: monthLabel(r.billing_year, r.billing_month),
+    periodMonths: r.period_months,
+    periodLabel: periodLabel(r.billing_year, r.billing_month, r.period_months),
     billDate: r.bill_date,
     dueDate: r.due_date,
     principalAmount: r.principal_amount,
@@ -760,6 +789,17 @@ function decorate(r: DemandRow, labels: Map<string, string>, today: string) {
   };
 }
 
+/** Bills covering the chosen month and/or year (a quarterly bill is found under each of its months). */
+function periodFilter(year?: number, month?: number): SQL {
+  if (!year && !month) return sql``;
+  const start = sql`(d.billing_year * 12 + d.billing_month - 1)`;
+  if (year) {
+    const from = monthIndex(year, month ?? 1);
+    return sql`AND ${start} < ${from + (month ? 1 : 12)} AND ${start} + d.period_months > ${from}`;
+  }
+  return sql`AND ((${month! - 1} - (d.billing_month - 1) + 12) % 12) < d.period_months`;
+}
+
 export type DemandView = ReturnType<typeof decorate>;
 
 export async function listDemands(params: {
@@ -773,7 +813,7 @@ export async function listDemands(params: {
 }): Promise<DemandView[]> {
   const { societyId } = params;
   const res = await db.execute(sql`
-    SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year,
+    SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year, d.period_months,
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
            d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,
@@ -783,8 +823,7 @@ export async function listDemands(params: {
     LEFT JOIN payment_allocations a ON a.society_id = d.society_id AND a.demand_id = d.id
     WHERE d.society_id = ${societyId}
       ${params.flatId ? sql`AND d.flat_id = ${params.flatId}` : sql``}
-      ${params.billingYear ? sql`AND d.billing_year = ${params.billingYear}` : sql``}
-      ${params.billingMonth ? sql`AND d.billing_month = ${params.billingMonth}` : sql``}
+      ${periodFilter(params.billingYear, params.billingMonth)}
       ${params.runId ? sql`AND d.billing_run_id = ${params.runId}` : sql``}
     GROUP BY d.id
     ORDER BY d.bill_date DESC, d.demand_number DESC
@@ -840,7 +879,7 @@ export async function getDemandDetail(societyId: string, demandId: string, flatI
 
 async function listDemandsById(societyId: string, demandId: string) {
   const res = await db.execute(sql`
-    SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year,
+    SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year, d.period_months,
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
            d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,

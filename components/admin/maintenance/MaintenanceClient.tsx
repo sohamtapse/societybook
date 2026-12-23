@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BadgePercent, FileStack, Home, Layers, LayoutGrid, Sparkles } from "lucide-react";
+import { BadgePercent, CalendarHeart, FileStack, Home, Layers, LayoutGrid, Sparkles } from "lucide-react";
 import { OverviewPanel } from "./OverviewPanel";
 import { BillsPanel } from "./BillsPanel";
 import { GeneratePanel } from "./GeneratePanel";
 import { HeadsPanel } from "./HeadsPanel";
 import { UnitTypesPanel } from "./UnitTypesPanel";
 import { SpecialAmountsPanel } from "./SpecialAmountsPanel";
+import { YearDiscountPanel } from "./YearDiscountPanel";
 
 export interface FlatOpt {
   id: string;
@@ -54,6 +55,7 @@ const TABS = [
   { id: "heads", label: "Charge heads", icon: Layers },
   { id: "unit-types", label: "Unit types", icon: Home },
   { id: "special-amounts", label: "Special amounts", icon: BadgePercent },
+  { id: "year-discount", label: "Full-year discount", icon: CalendarHeart },
 ] as const;
 export type MaintTab = (typeof TABS)[number]["id"];
 const isTab = (v: string): v is MaintTab => TABS.some((t) => t.id === v);
@@ -63,6 +65,8 @@ export function MaintenanceClient({
   headAccounts,
   funds,
   defaultInterestRate,
+  billingFrequency,
+  fyStartMonth,
   accountingReady,
   perms,
 }: {
@@ -70,6 +74,9 @@ export function MaintenanceClient({
   headAccounts: HeadAccountOpt[];
   funds: FundOpt[];
   defaultInterestRate: string;
+  /** Months each regular bill covers. */
+  billingFrequency: number;
+  fyStartMonth: number;
   accountingReady: boolean;
   perms: MaintPerms;
 }) {
@@ -104,7 +111,7 @@ export function MaintenanceClient({
           Maintenance &amp; Bills
         </h1>
         <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-          Monthly maintenance bills, flat-wise dues and advances. Every amount is read from the society&apos;s ledger.
+          Maintenance bills, flat-wise dues and advances. Every amount is read from the society&apos;s ledger.
         </p>
       </div>
 
@@ -142,10 +149,11 @@ export function MaintenanceClient({
 
           {active === "overview" && <OverviewPanel {...props} />}
           {active === "bills" && <BillsPanel key={JSON.stringify(billsFilter)} {...props} initialFilter={billsFilter} />}
-          {active === "generate" && <GeneratePanel {...props} defaultInterestRate={defaultInterestRate} />}
+          {active === "generate" && <GeneratePanel {...props} defaultInterestRate={defaultInterestRate} billingFrequency={billingFrequency} fyStartMonth={fyStartMonth} />}
           {active === "heads" && <HeadsPanel {...props} headAccounts={headAccounts} funds={funds} />}
           {active === "unit-types" && <UnitTypesPanel {...props} />}
           {active === "special-amounts" && <SpecialAmountsPanel {...props} />}
+          {active === "year-discount" && <YearDiscountPanel {...props} fyStartMonth={fyStartMonth} />}
         </>
       )}
     </div>

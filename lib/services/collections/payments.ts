@@ -26,6 +26,8 @@ import {
   todayIst,
   type SystemAccounts,
 } from "./common";
+import { periodLabel } from "./period";
+import { discountOfPayment, grantYearDiscountsInTx, reverseYearDiscountsInTx } from "./year-discount";
 import { flatOpenItems, planExplicit, planFifo, type ExplicitAllocationInput } from "./allocation";
 
 export type Payment = typeof payments.$inferSelect;
@@ -95,6 +97,8 @@ export interface ConfirmResult {
   voucherNumber: string;
   allocated: string;
   advance: string;
+  /** Full-year discount this payment earned (null = none). */
+  yearDiscount: string | null;
   replay: boolean;
 }
 
@@ -129,6 +133,7 @@ export async function confirmPaymentInTx(
       voucherNumber: "",
       allocated: "",
       advance: "",
+      yearDiscount: null,
       replay: true,
     };
   }
@@ -238,6 +243,19 @@ export async function confirmPaymentInTx(
     })
     .returning();
 
+  // Paid the whole year in time? The discount goes to the flat's advance, and settles what it can.
+  const granted = await grantYearDiscountsInTx(tx, {
+    societyId,
+    flatIds: [payment.flatId],
+    date: params.postingDate,
+    userId: params.userId,
+    acc,
+  });
+  const yearDiscount = granted.get(payment.flatId) ?? null;
+  if (yearDiscount) {
+    await applyAdvancesForFlatInTx(tx, { societyId, flatId: payment.flatId, date: params.postingDate, userId: params.userId, acc });
+  }
+
   return {
     payment: updated,
     receipt,
@@ -245,6 +263,7 @@ export async function confirmPaymentInTx(
     voucherNumber: entry.voucherNumber,
     allocated: fmt(plan.totalPrincipal.plus(plan.totalInterest)),
     advance: fmt(plan.leftover),
+    yearDiscount,
     replay: false,
   };
 }
@@ -540,13 +559,14 @@ export async function applyAdvancesForFlatInTx(
   const acc = params.acc ?? (await getSystemAccounts(tx, societyId));
   const res = await tx.execute(sql`
     SELECT p.id, p.payment_date::text AS payment_date, p.amount::text AS amount,
-           (p.amount - COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0))::text AS remaining,
+           -- a payment can settle its amount plus the full-year discount it earned
+           (payment_capacity(p.society_id, p.id) - COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0))::text AS remaining,
            COUNT(DISTINCT a.journal_entry_id) FILTER (WHERE a.allocation_type = 'advance') AS advance_entries
     FROM payments p
     LEFT JOIN payment_allocations a ON a.society_id = p.society_id AND a.payment_id = p.id
     WHERE p.society_id = ${societyId} AND p.flat_id = ${flatId} AND p.status = 'approved'
     GROUP BY p.id
-    HAVING p.amount - COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0) > 0
+    HAVING payment_capacity(p.society_id, p.id) - COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0) > 0
     ORDER BY p.payment_date, p.created_at`);
   const sources = res.rows as Array<{ id: string; payment_date: string; remaining: string; advance_entries: string | number }>;
   if (!sources.length) return { applied: "0.00", entries: 0 };
@@ -695,6 +715,10 @@ export async function reversePayment(input: {
       .update(receipts)
       .set({ status: "cancelled", cancelledAt: new Date() })
       .where(and(eq(receipts.societyId, input.societyId), eq(receipts.paymentId, p.id)));
+    // A full-year discount that relied on this money goes too.
+    reversalIds.push(
+      ...(await reverseYearDiscountsInTx(tx, { societyId: input.societyId, payment: p, date, reason, userId: input.userId }))
+    );
     return { payment: updated, reversalEntryIds: reversalIds };
   });
 }
@@ -768,13 +792,14 @@ export async function getPaymentDetail(societyId: string, paymentId: string, fla
   if (flatId) where.push(eq(payments.flatId, flatId));
   const [p] = await db.select().from(payments).where(and(...where)).limit(1);
   if (!p) throw new AccountingError("Payment not found", "NOT_FOUND", 404);
-  const [allocs, [receipt], verifications, [flat]] = await Promise.all([
+  const [allocs, [receipt], verifications, [flat], yearDiscount] = await Promise.all([
     db
       .select({
         allocation: paymentAllocations,
         demandNumber: maintenanceDemands.demandNumber,
         billingMonth: maintenanceDemands.billingMonth,
         billingYear: maintenanceDemands.billingYear,
+        periodMonths: maintenanceDemands.periodMonths,
       })
       .from(paymentAllocations)
       .leftJoin(
@@ -792,6 +817,7 @@ export async function getPaymentDetail(societyId: string, paymentId: string, fla
           .where(and(eq(paymentVerifications.societyId, societyId), eq(paymentVerifications.paymentId, p.id)))
           .orderBy(desc(paymentVerifications.verifiedAt)),
     getFlatLabels(db, societyId, [p.flatId]),
+    discountOfPayment(societyId, p.id),
   ]);
   const activeAllocated = allocs
     .filter((a) => !a.allocation.reversedAt)
@@ -804,6 +830,7 @@ export async function getPaymentDetail(societyId: string, paymentId: string, fla
       demandNumber: a.demandNumber,
       billingMonth: a.billingMonth,
       billingYear: a.billingYear,
+      periodLabel: a.demandNumber ? periodLabel(a.billingYear!, a.billingMonth!, a.periodMonths!) : null,
       amount: a.allocation.allocatedAmount,
       principal: a.allocation.principalAmount,
       interest: a.allocation.interestAmount,
@@ -811,7 +838,10 @@ export async function getPaymentDetail(societyId: string, paymentId: string, fla
       reversed: !!a.allocation.reversedAt,
       createdAt: a.allocation.createdAt,
     })),
-    unallocated: p.status === "approved" ? fmt(money(p.amount).minus(activeAllocated)) : "0.00",
+    unallocated:
+      p.status === "approved" ? fmt(money(p.amount).plus(money(yearDiscount?.amount ?? "0")).minus(activeAllocated)) : "0.00",
+    /** Full-year discount this payment earned, if it still stands. */
+    yearDiscount,
     receipt: receipt ?? null,
     verifications,
   };

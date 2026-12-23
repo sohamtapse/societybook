@@ -8,7 +8,6 @@ import { useConfirm } from "@/components/ui/confirm";
 import {
   KeyValue,
   MODE_LABEL,
-  MONTHS,
   PaymentStatusBadge,
   call,
   errMsg,
@@ -27,8 +26,7 @@ interface Detail {
     id: string;
     demandId: string | null;
     demandNumber: string | null;
-    billingMonth: number | null;
-    billingYear: number | null;
+    periodLabel: string | null;
     amount: string;
     principal: string;
     interest: string;
@@ -37,6 +35,7 @@ interface Detail {
     createdAt: string;
   }>;
   unallocated: string;
+  yearDiscount: { amount: string; yearLabel: string } | null;
   receipt: { id: string; receiptNumber: string; receiptDate: string; status: string } | null;
   verifications: Array<{ id: string; decision: string; notes: string | null; verifiedAt: string }>;
 }
@@ -100,7 +99,7 @@ export function PaymentDetailModal({
     setBusy(true);
     setFormError(null);
     try {
-      const r = await call<{ receipt: { receiptNumber: string } | null; advance: string | null }>(
+      const r = await call<{ receipt: { receiptNumber: string } | null; advance: string | null; yearDiscount: string | null }>(
         `/api/admin/payments/${p.id}/verify`,
         {
           body: {
@@ -114,7 +113,8 @@ export function PaymentDetailModal({
       );
       done(
         `Approved. Receipt ${r.receipt?.receiptNumber ?? ""} issued` +
-          (r.advance && r.advance !== "0.00" ? `; ${inr(r.advance)} kept as advance.` : ".")
+          (r.advance && r.advance !== "0.00" ? `; ${inr(r.advance)} kept as advance.` : ".") +
+          (r.yearDiscount ? ` Full-year discount of ${inr(r.yearDiscount)} given.` : "")
       );
     } catch (err) {
       setFormError(errMsg(err));
@@ -242,7 +242,7 @@ export function PaymentDetailModal({
                   {d.allocations.map((a) => (
                     <tr key={a.id} className={a.reversed ? "line-through opacity-50" : ""}>
                       <td className={tdCls}>
-                        {a.demandNumber ? `${a.demandNumber} · ${MONTHS[(a.billingMonth ?? 1) - 1]} ${a.billingYear}` : "Previous dues (opening balance)"}
+                        {a.demandNumber ? `${a.demandNumber} · ${a.periodLabel}` : "Previous dues (opening balance)"}
                       </td>
                       <td className={tdCls}>{a.type === "advance" ? "Advance adjusted later" : "At receipt"}</td>
                       <td className={`${tdCls} ${numCls}`}>{inr(a.interest)}</td>
@@ -254,8 +254,13 @@ export function PaymentDetailModal({
               </TableWrap>
             </div>
           )}
+          {d.yearDiscount && (
+            <p className="text-[11px] text-zinc-500">
+              This payment completed {d.yearDiscount.yearLabel}: a discount of {inr(d.yearDiscount.amount)} was added to the flat&apos;s advance. Reversing the payment takes it back.
+            </p>
+          )}
           {p.status === "approved" && d.unallocated !== "0.00" && (
-            <p className="text-[11px] text-zinc-500">{inr(d.unallocated)} of this payment is held as an advance for the flat.</p>
+            <p className="text-[11px] text-zinc-500">{inr(d.unallocated)}{d.yearDiscount ? " of this payment and its discount" : " of this payment"} is held as an advance for the flat.</p>
           )}
 
           {d.verifications.length > 0 && (

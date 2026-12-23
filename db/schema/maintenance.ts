@@ -44,6 +44,10 @@ export const maintenanceHeads = pgTable(
     /** Account credited when billed: an income account, or a fund's liability account (then fundId is set). */
     incomeAccountId: uuid("income_account_id").notNull(),
     fundId: uuid("fund_id"),
+    /** Part of the amount members pay ahead (off for variable charges, e.g. metered water). */
+    payAhead: boolean("pay_ahead").notNull().default(true),
+    /** The full-year discount is worked out on this head too (off for e.g. the sinking fund). */
+    yearDiscount: boolean("year_discount").notNull().default(true),
     displayOrder: integer("display_order").notNull().default(0),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -78,6 +82,8 @@ export const maintenanceBillingRuns = pgTable(
     financialYearId: uuid("financial_year_id").notNull(),
     billingYear: integer("billing_year").notNull(),
     billingMonth: integer("billing_month").notNull(),
+    /** Months covered, starting at billing_month (extra bills: always 1). */
+    periodMonths: integer("period_months").notNull().default(1),
     billDate: date("bill_date").notNull(),
     dueDate: date("due_date").notNull(),
     interestRateAnnual: numeric("interest_rate_annual", { precision: 6, scale: 2 }).notNull().default("0"),
@@ -101,6 +107,10 @@ export const maintenanceBillingRuns = pgTable(
     check("maintenance_billing_runs_month_chk", sql`${table.billingMonth} BETWEEN 1 AND 12`),
     check("maintenance_billing_runs_dates_chk", sql`${table.dueDate} >= ${table.billDate}`),
     check("maintenance_billing_runs_type_chk", sql`${table.runType} IN ('regular','supplementary')`),
+    check(
+      "maintenance_billing_runs_period_chk",
+      sql`${table.periodMonths} IN (1, 3, 6, 12) AND (${table.runType} = 'regular' OR ${table.periodMonths} = 1)`
+    ),
   ]
 );
 
@@ -116,6 +126,9 @@ export const maintenanceDemands = pgTable(
     demandNumber: varchar("demand_number", { length: 64 }).notNull(),
     billingMonth: integer("billing_month").notNull(), // 1..12
     billingYear: integer("billing_year").notNull(),
+    // Months covered, starting at billing_month. The database also refuses two live regular bills of
+    // a flat that share a month (exclusion constraint maintenance_demands_no_overlap, SQL only).
+    periodMonths: integer("period_months").notNull().default(1),
     billDate: date("bill_date").notNull(),
     dueDate: date("due_date").notNull(),
     principalAmount: numeric("principal_amount", { precision: 14, scale: 2 }).notNull(),
@@ -157,6 +170,10 @@ export const maintenanceDemands = pgTable(
       .on(table.societyId, table.flatId, table.billingYear, table.billingMonth)
       .where(sql`${table.status} <> 'cancelled' AND ${table.demandType} = 'regular'`),
     check("maintenance_demands_type_chk", sql`${table.demandType} IN ('regular','supplementary')`),
+    check(
+      "maintenance_demands_period_chk",
+      sql`${table.periodMonths} IN (1, 3, 6, 12) AND (${table.demandType} = 'regular' OR ${table.periodMonths} = 1)`
+    ),
     check(
       "maintenance_demands_extra_chk",
       sql`${table.demandType} = 'regular' OR (${table.extraReason} IS NOT NULL AND length(btrim(${table.extraReason})) >= 3 AND ${table.interestAmount} = 0)`
@@ -583,5 +600,102 @@ export const paymentGatewayEvents = pgTable(
   },
   (table) => [
     uniqueIndex("payment_gateway_events_event_uq").on(table.societyId, table.provider, table.eventId),
+  ]
+);
+
+/** Optional discount for paying a whole year. One row per society and year; no row = no discount. */
+export const maintenanceYearOffers = pgTable(
+  "maintenance_year_offers",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    /** First day of the 12 months the offer is for. */
+    startsOn: date("starts_on").notNull(),
+    lastPaymentDate: date("last_payment_date").notNull(),
+    discountType: varchar("discount_type", { length: 16 }).notNull(), // percent | fixed | months_free
+    value: numeric("value", { precision: 14, scale: 2 }).notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("maintenance_year_offers_society_id_id_uq").on(table.societyId, table.id),
+    unique("maintenance_year_offers_society_year_uq").on(table.societyId, table.startsOn),
+    check("maintenance_year_offers_type_chk", sql`${table.discountType} IN ('percent','fixed','months_free')`),
+    check(
+      "maintenance_year_offers_value_chk",
+      sql`${table.value} > 0 AND (${table.discountType} <> 'percent' OR ${table.value} <= 100) AND (${table.discountType} <> 'months_free' OR (${table.value} <= 11 AND ${table.value} = trunc(${table.value})))`
+    ),
+    check(
+      "maintenance_year_offers_dates_chk",
+      sql`EXTRACT(DAY FROM ${table.startsOn}) = 1 AND ${table.lastPaymentDate} >= ${table.startsOn} AND ${table.lastPaymentDate} < (${table.startsOn} + interval '1 year')`
+    ),
+  ]
+);
+
+/**
+ * A full-year discount given to a flat: extra credit in its advance, tied to the payment that
+ * earned it (Dr Discount allowed / Cr Member Advances). Only reversal is allowed afterwards.
+ */
+export const maintenanceYearDiscounts = pgTable(
+  "maintenance_year_discounts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    offerId: uuid("offer_id").notNull(),
+    flatId: uuid("flat_id").notNull(),
+    paymentId: uuid("payment_id").notNull(),
+    discountType: varchar("discount_type", { length: 16 }).notNull(),
+    value: numeric("value", { precision: 14, scale: 2 }).notNull(),
+    /** The year's charges the discount was worked out on. */
+    eligibleAmount: numeric("eligible_amount", { precision: 14, scale: 2 }).notNull(),
+    amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    journalEntryId: uuid("journal_entry_id").notNull(),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversalJournalEntryId: uuid("reversal_journal_entry_id"),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.offerId],
+      foreignColumns: [maintenanceYearOffers.societyId, maintenanceYearOffers.id],
+      name: "maintenance_year_discounts_offer_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.flatId],
+      foreignColumns: [flats.societyId, flats.id],
+      name: "maintenance_year_discounts_flat_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.paymentId],
+      foreignColumns: [payments.societyId, payments.id],
+      name: "maintenance_year_discounts_payment_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.journalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "maintenance_year_discounts_journal_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.reversalJournalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "maintenance_year_discounts_reversal_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("maintenance_year_discounts_live_uq")
+      .on(table.societyId, table.offerId, table.flatId)
+      .where(sql`${table.reversedAt} IS NULL`),
+    index("maintenance_year_discounts_payment_idx").on(table.societyId, table.paymentId),
+    index("maintenance_year_discounts_flat_idx").on(table.societyId, table.flatId),
+    check("maintenance_year_discounts_amount_chk", sql`${table.amount} > 0 AND ${table.amount} <= ${table.eligibleAmount}`),
+    check(
+      "maintenance_year_discounts_reversal_chk",
+      sql`(${table.reversedAt} IS NULL) = (${table.reversalJournalEntryId} IS NULL)`
+    ),
   ]
 );

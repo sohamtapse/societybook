@@ -39,6 +39,8 @@ export const societySettings = pgTable(
       .default("0.00"),
     receiptPrefix: varchar("receipt_prefix", { length: 16 }).notNull().default("REC"),
     voucherPrefix: varchar("voucher_prefix", { length: 16 }).notNull().default("JV"),
+    /** Months each regular maintenance bill covers: 1, 3, 6 or 12 (same for every flat). */
+    billingFrequencyMonths: integer("billing_frequency_months").notNull().default(1),
     residentComplaintsVisible: boolean("resident_complaints_visible").notNull().default(true),
     /** Maker-checker for expenses: when on, the user who created a bill cannot approve it. */
     expenseMakerChecker: boolean("expense_maker_checker").notNull().default(false),
@@ -50,6 +52,7 @@ export const societySettings = pgTable(
       "society_settings_interest_nonneg_chk",
       sql`${table.overdueInterestRateAnnual} >= 0`
     ),
+    check("society_settings_billing_frequency_chk", sql`${table.billingFrequencyMonths} IN (1, 3, 6, 12)`),
   ]
 );
 

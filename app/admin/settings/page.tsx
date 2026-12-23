@@ -74,6 +74,7 @@ export default async function AdminSettingsPage() {
       overdueInterestRateAnnual: settings.overdueInterestRateAnnual,
       residentComplaintsVisible: settings.residentComplaintsVisible,
       expenseMakerChecker: settings.expenseMakerChecker,
+      billingFrequencyMonths: settings.billingFrequencyMonths,
     },
   };
 

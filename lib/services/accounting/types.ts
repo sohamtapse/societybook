@@ -9,6 +9,7 @@ export const SOURCE_TYPES = [
   "maintenance_demand",
   "payment_receipt",
   "advance_adjustment",
+  "year_discount",
   "bill",
   "vendor_payment",
   "fund_transaction",

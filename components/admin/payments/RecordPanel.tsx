@@ -5,6 +5,7 @@ import { CheckCircle2, HandCoins, Printer } from "lucide-react";
 import { Button, Card, ErrorBanner, Field, inputCls } from "@/components/admin/accounting/ui";
 import { useToast } from "@/components/ui/toast";
 import { call, cleanAmount, errMsg, inr, newIdempotencyKey, todayIndia } from "@/components/collections/shared";
+import { PayAheadChoices } from "@/components/collections/PayAheadChoices";
 import { AUTO_ALLOCATION, AllocationEditor, buildAllocations, useFlatDues, type AllocationState } from "./AllocationEditor";
 import type { PayPanelProps } from "./PaymentsClient";
 
@@ -21,6 +22,7 @@ interface Result {
   payment: { id: string; amount: string; status: string };
   receipt: { id: string; receiptNumber: string } | null;
   advance: string | null;
+  yearDiscount: string | null;
 }
 
 export function RecordPanel({ flats, depositAccounts }: PayPanelProps) {
@@ -44,7 +46,7 @@ export function RecordPanel({ flats, depositAccounts }: PayPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
 
-  const dues = useFlatDues(flatId && approveNow ? flatId : null);
+  const dues = useFlatDues(flatId || null);
   const amt = cleanAmount(amount);
   // Cheques clear later: they're normally posted on the clearing date, which can't be before the cheque date.
   const effPosting = postingDate && postingDate >= paymentDate ? postingDate : paymentDate;
@@ -121,6 +123,7 @@ export function RecordPanel({ flats, depositAccounts }: PayPanelProps) {
                 {result.receipt ? ` · receipt ${result.receipt.receiptNumber}` : " · awaiting verification"}
               </div>
               {result.advance && result.advance !== "0.00" && <div>{inr(result.advance)} was more than the dues and is kept as an advance.</div>}
+              {result.yearDiscount && <div>Full year paid: {inr(result.yearDiscount)} discount added to the flat&apos;s advance.</div>}
             </div>
             {result.receipt && (
               <a
@@ -163,6 +166,16 @@ export function RecordPanel({ flats, depositAccounts }: PayPanelProps) {
               <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="2500" className={`${inputCls} font-mono`} required />
             </Field>
           </div>
+
+          {flatId && dues.data && (
+            <div className="space-y-2">
+              <p className="text-xs text-zinc-500">
+                {dues.data.payAhead.paidUpTo ? `Paid up to ${dues.data.payAhead.paidUpTo}.` : "Not paid up to any month yet."}
+                {dues.data.payAhead.discounts.map((x) => ` ${x.yearLabel} discount of ${inr(x.amount)} already given.`).join("")}
+              </p>
+              <PayAheadChoices payAhead={dues.data.payAhead} amount={amt} onPick={setAmount} />
+            </div>
+          )}
 
           <div className="grid sm:grid-cols-3 gap-3">
             <Field label="Received by">

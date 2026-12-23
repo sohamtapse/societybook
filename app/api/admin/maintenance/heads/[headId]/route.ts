@@ -17,6 +17,8 @@ const schema = z
     fundId: uuid.nullable(),
     displayOrder: z.number().int().min(0).max(1000),
     isActive: z.boolean(),
+    payAhead: z.boolean(),
+    yearDiscount: z.boolean(),
     typeRates: typeRatesSchema,
   })
   .partial();

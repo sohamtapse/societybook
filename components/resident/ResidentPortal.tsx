@@ -33,6 +33,7 @@ import {
   type MethodView,
   type PaymentRow,
 } from "@/components/collections/shared";
+import type { PayAhead } from "@/components/collections/PayAheadChoices";
 import { PaySheet } from "./PaySheet";
 import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
 import { ResidentNotices } from "./ResidentNotices";
@@ -44,6 +45,8 @@ export interface Dues {
   flat: { id: string; label: string; flatNumber: string; wingName: string | null; buildingName: string | null; ownerName: string | null };
   accountingReady: boolean;
   summary: { maintenanceDue: string; interestDue: string; advance: string; net: string; payable: string; overdue: string } | null;
+  /** How far the flat has paid, and what paying ahead costs. */
+  payAhead: PayAhead | null;
   demands: Demand[];
   payments: PaymentRow[];
 }
@@ -239,6 +242,18 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
                 </button>
               </div>
 
+              {d.payAhead?.paidUpTo && <div className="mt-2 text-xs text-zinc-300">Paid up to {d.payAhead.paidUpTo}</div>}
+              {d.payAhead?.discounts.map((x) => (
+                <div key={x.yearLabel} className="mt-1 text-xs text-emerald-300">
+                  Full-year discount for {x.yearLabel}: {inr(x.amount)}
+                </div>
+              ))}
+              {d.payAhead?.yearOffer && (
+                <div className="mt-1 text-xs text-emerald-300">
+                  Pay the full year by {fmtDate(d.payAhead.yearOffer.lastPaymentDate)} and save {inr(d.payAhead.yearOffer.discount)}
+                </div>
+              )}
+
               {(isPos(s.interestDue) || isPos(s.advance)) && isPos(s.payable) && (
                 <div className="mt-4 grid grid-cols-3 gap-2 text-[11px]">
                   <div>
@@ -386,6 +401,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
       {paying && d?.summary && options.data && (
         <PaySheet
           payable={d.summary.payable}
+          payAhead={d.payAhead}
           flatLabel={d.flat.label}
           options={options.data}
           onClose={() => setPaying(false)}
@@ -427,6 +443,7 @@ function BillModal({ demandId, onClose }: { demandId: string; onClose: () => voi
               Extra bill: {data.demand.extraReason}
             </div>
           )}
+          {data.demand.periodMonths > 1 && <p className="text-xs text-zinc-500">Charges for {data.demand.periodMonths} months together.</p>}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800">
             {data.items.map((it) => (
               <div key={it.id} className="flex justify-between px-3 py-2 text-xs">

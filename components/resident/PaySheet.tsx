@@ -16,6 +16,7 @@ import {
 import { Button, ErrorBanner, Field, Modal, inputCls } from "@/components/admin/accounting/ui";
 import { useToast } from "@/components/ui/toast";
 import { ApiError, CopyButton, call, cleanAmount, errMsg, inr, newIdempotencyKey, todayIndia, type MethodView } from "@/components/collections/shared";
+import { PayAheadChoices, type PayAhead } from "@/components/collections/PayAheadChoices";
 import type { PayOptions } from "./ResidentPortal";
 
 const LOGIN = "/resident-login";
@@ -75,12 +76,14 @@ type Step =
 
 export function PaySheet({
   payable,
+  payAhead,
   flatLabel,
   options,
   onClose,
   onDone,
 }: {
   payable: string;
+  payAhead: PayAhead | null;
   flatLabel: string;
   options: PayOptions;
   onClose: () => void;
@@ -237,6 +240,7 @@ export function PaySheet({
               aria-label="Amount"
             />
           </Field>
+          {payAhead && <PayAheadChoices payAhead={payAhead} amount={amt} onPick={setAmount} />}
           <ErrorBanner message={error} />
 
           <div className="space-y-2">

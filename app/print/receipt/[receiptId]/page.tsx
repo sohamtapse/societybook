@@ -80,7 +80,7 @@ export default async function ReceiptPrintPage({
     if (err instanceof AccountingError && err.status === 404) notFound();
     throw err;
   }
-  const { receipt, society, flat, payment, allocations, advance } = data;
+  const { receipt, society, flat, payment, allocations, advance, yearDiscount } = data;
   const cancelled = receipt.status === "cancelled";
   const address = society
     ? [society.addressLine1, society.addressLine2, [society.city, society.state].filter(Boolean).join(", "), society.pincode]
@@ -202,6 +202,12 @@ export default async function ReceiptPrintPage({
             </tr>
           </tbody>
         </table>
+
+        {yearDiscount && (
+          <p className="text-[11px]">
+            Full-year discount for {yearDiscount.yearLabel}: {inr(yearDiscount.amount)}, credited to your advance in addition to the amount received.
+          </p>
+        )}
 
         <footer className="mt-14 flex items-end justify-between text-xs">
           <div className="text-zinc-500 max-w-[60%]">

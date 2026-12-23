@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import { toastError, useToast } from "@/components/ui/toast";
+import { BILLING_FREQUENCIES, FREQUENCY_LABEL, periodLabel, periodStartMonths, toFrequency } from "@/lib/services/collections/period";
 import {
   Settings,
   Building2,
   Calendar,
+  CalendarRange,
   Percent,
   Receipt,
   FileText,
@@ -32,6 +34,7 @@ export interface SocietySettingsData {
     overdueInterestRateAnnual: string;
     residentComplaintsVisible: boolean;
     expenseMakerChecker: boolean;
+    billingFrequencyMonths: number;
   };
 }
 
@@ -45,6 +48,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
   const [complaintsVisible, setComplaintsVisible] = useState(settings.residentComplaintsVisible);
   const [makerChecker, setMakerChecker] = useState(settings.expenseMakerChecker);
   const [startMonth, setStartMonth] = useState(String(settings.financialYearStartMonth));
+  const [frequency, setFrequency] = useState(toFrequency(settings.billingFrequencyMonths));
   const [startDay, setStartDay] = useState(String(settings.financialYearStartDay));
 
   const [loading, setLoading] = useState(false);
@@ -65,6 +69,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
           overdueInterestRateAnnual: interestRate.trim(),
           residentComplaintsVisible: complaintsVisible,
           expenseMakerChecker: makerChecker,
+          billingFrequencyMonths: frequency,
         }),
       });
 
@@ -149,6 +154,42 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
                 className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-mono"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Maintenance billing frequency */}
+        <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <CalendarRange className="w-4 h-4 text-emerald-600" />
+            <span>Maintenance Billing</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="billing-frequency" className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                How often bills are made
+              </label>
+              <select
+                id="billing-frequency"
+                value={frequency}
+                onChange={(e) => setFrequency(toFrequency(Number(e.target.value)))}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
+              >
+                {BILLING_FREQUENCIES.map((f) => (
+                  <option key={f} value={f}>
+                    {FREQUENCY_LABEL[f]}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[10px] text-zinc-400 mt-1 block">Same for every flat. Members can still pay ahead.</span>
+            </div>
+            <p className="text-[11px] text-zinc-500 self-center">
+              {frequency === 1
+                ? "One bill per flat every month."
+                : `One bill per flat for ${frequency} months together: ${periodStartMonths(frequency, parseInt(startMonth, 10))
+                    .map((m) => periodLabel(2000, m, frequency).replace(/ \d{4}/g, ""))
+                    .join(", ")}. Charge heads stay per month; the bill is ${frequency} times the monthly amount.`}{" "}
+              Bills already made are never changed.
+            </p>
           </div>
         </div>
 

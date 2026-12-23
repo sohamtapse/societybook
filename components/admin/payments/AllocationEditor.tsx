@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { ErrorBanner, Spinner, TableWrap, inputCls, numCls, tdCls, thCls } from "@/components/admin/accounting/ui";
 import { fmtDate, inr, paiseToString, toPaise, useLoad } from "@/components/collections/shared";
+import type { PayAhead } from "@/components/collections/PayAheadChoices";
 
 export interface DueItem {
   demandId: string | null;
@@ -17,6 +18,7 @@ export interface FlatDues {
   flat: { id: string; label: string };
   position: { maintenanceDue: string; interestDue: string; advance: string; net: string };
   items: DueItem[];
+  payAhead: PayAhead;
 }
 
 export interface AllocationState {

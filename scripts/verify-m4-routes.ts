@@ -32,6 +32,7 @@ import {
 } from "../db/schema";
 import { hashPassword } from "../lib/auth/password";
 import { provisionFlatPortalAccount } from "../lib/services/provisioning";
+import { runIntegrityChecks } from "./check-integrity";
 
 const BASE = process.argv[2] ?? "http://localhost:3000";
 const PASSWORD = "VerifyPass123!x";
@@ -275,6 +276,7 @@ async function main() {
       ["GET", `${M}/demands`], ["POST", `${M}/demands`], ["POST", `${M}/demands/preview`],
       ["GET", `${M}/demands/${UUID0}`], ["POST", `${M}/demands/${UUID0}/cancel`],
       ["GET", `${M}/runs`], ["GET", `${M}/outstanding`], ["POST", `${M}/apply-advances`],
+      ["GET", `${M}/year-offers`], ["POST", `${M}/year-offers`], ["PATCH", `${M}/year-offers/${UUID0}`], ["DELETE", `${M}/year-offers/${UUID0}`],
       ["GET", P], ["POST", P], ["GET", `${P}/${UUID0}`], ["POST", `${P}/${UUID0}/verify`],
       ["POST", `${P}/${UUID0}/reverse`], ["POST", `${P}/${UUID0}/sync`],
       ["GET", "/api/admin/receipts"], ["GET", `/api/admin/receipts/${UUID0}`],
@@ -928,6 +930,104 @@ async function main() {
     err = await pgErr(sql`INSERT INTO maintenance_unit_overrides (society_id, head_id, flat_id, amount, reason) VALUES (${socA.id}, ${uHead}, ${f1.id}, -1, 'negative')`);
     check("DB: a special amount cannot be negative", err.includes("maintenance_unit_overrides_amount_chk"), err);
 
+    // ------------------------------------------------------------ 17c. frequency, paying ahead, full-year discount
+    console.log("\n[17c] Billing frequency, paying ahead and the full-year discount (own society C)");
+    const YO = `${M}/year-offers`;
+    const socC = await mkSociety("C");
+    const adminC = await mkUser("adminC");
+    const viewerC = await mkUser("viewerC");
+    await grant(socC.id, adminC.id, "Admin", true, []);
+    await grant(socC.id, viewerC.id, "Viewer", false, ["maintenance.view_all"]);
+    const [c1] = await db.insert(flats).values({ societyId: socC.id, flatNumber: "C1", status: "occupied" }).returning();
+    const [c2] = await db.insert(flats).values({ societyId: socC.id, flatNumber: "C2", status: "occupied" }).returning();
+    const pc1 = await portal(socC, c1);
+    const pc2 = await portal(socC, c2);
+    const cC = new Client();
+    const cViewC = new Client();
+    const rC1 = new Client();
+    const rC2 = new Client();
+    await cC.login("/api/auth/login", { email: adminC.email, password: PASSWORD });
+    await cViewC.login("/api/auth/login", { email: viewerC.email, password: PASSWORD });
+    await rC1.login("/api/auth/resident-login", { username: pc1.account.username, password: pc1.temporaryPassword });
+    await rC2.login("/api/auth/resident-login", { username: pc2.account.username, password: pc2.temporaryPassword });
+    check("setup C", (await cC.post(`${A}/setup`, { startYear: 2026 })).status === 201);
+    await cC.post(`${M}/heads`, { code: "M", name: "Maintenance", calculationMethod: "fixed_per_flat", defaultRate: "3000" });
+    const water = await cC.post(`${M}/heads`, { code: "W", name: "Water", calculationMethod: "fixed_per_flat", defaultRate: "200", payAhead: false });
+    check("a head can be left out of paying ahead", water.status === 201 && water.body.head.payAhead === false && water.body.head.yearDiscount === true, water.body);
+
+    const setFreq = (cl: Client, m: unknown) => cl.put("/api/admin/settings", { billingFrequencyMonths: m });
+    check("viewer cannot change the billing frequency -> 403", (await setFreq(cViewC, 3)).status === 403);
+    check("a frequency of 2 months -> 400", (await setFreq(cC, 2)).status === 400);
+    let yr = await setFreq(cC, 3);
+    check("admin sets quarterly billing", yr.status === 200 && yr.body.settings.billingFrequencyMonths === 3, yr.body);
+    check("society A is still monthly", (await cA.get("/api/admin/settings")).body.settings.billingFrequencyMonths === 1);
+    const qRun = { billingYear: 2026, billingMonth: 10, billDate: "2026-10-01", dueDate: "2026-10-15" };
+    yr = await cC.post(`${M}/demands/preview`, qRun);
+    check("quarterly preview covers Oct-Dec at three months' charges", yr.status === 200 && yr.body.plan.periodMonths === 3 && yr.body.plan.bills.length === 2 && yr.body.plan.bills[0].total === "9600.00", yr.body);
+    yr = await cC.post(`${M}/demands/preview`, { ...qRun, billingMonth: 11 });
+    check("a quarter cannot start in November -> 422", yr.status === 422 && yr.body.code === "INVALID_PERIOD", yr.body);
+
+    const offerBody = { startYear: 2026, lastPaymentDate: "2027-03-31", discountType: "percent", value: "5" };
+    check("viewer can see the offers", (await cViewC.get(YO)).status === 200);
+    check("viewer cannot add one -> 403", (await cViewC.post(YO, offerBody)).status === 403);
+    check("over 100% -> 400", (await cC.post(YO, { ...offerBody, value: "101" })).status === 400);
+    check("a societyId in the body is refused -> 400", (await cC.post(YO, { ...offerBody, societyId: socA.id })).status === 400);
+    yr = await cC.post(YO, offerBody);
+    check("admin adds a 5% offer -> 201", yr.status === 201 && yr.body.offer.societyId === socC.id, yr.body);
+    const offerId = yr.body.offer?.id as string;
+    check("a second offer for the year -> 409", (await cC.post(YO, offerBody)).status === 409);
+    check("A sees none of C's offers", (await cA.get(YO)).body.offers?.length === 0);
+    check("A cannot change C's offer -> 404", (await cA.patch(`${YO}/${offerId}`, { value: "50" })).status === 404);
+    check("A cannot delete C's offer -> 404", (await cA.del(`${YO}/${offerId}`)).status === 404);
+    check("viewer cannot change or delete it -> 403", (await cViewC.patch(`${YO}/${offerId}`, { value: "50" })).status === 403 && (await cViewC.del(`${YO}/${offerId}`)).status === 403);
+
+    let rd = (await rC1.get("/api/resident/dues")).body.payAhead;
+    check("resident: 3 months = 9,000 (water left out), year = 34,200 after 1,800 discount", rd?.options?.[0]?.months === 3 && rd.options[0].amount === "9000.00" && rd.yearOffer?.discount === "1800.00" && rd.yearOffer.amount === "34200.00", rd);
+    check("resident of society A is offered no discount", (await r1.get("/api/resident/dues")).body.payAhead?.yearOffer === null);
+    check("A cannot read C's flat dues -> 404", (await cA.get(`${M}/flats/${c1.id}/dues`)).status === 404);
+
+    yr = await cC.post(P, { flatId: c1.id, amount: "34200", paymentDate: "2026-12-01", mode: "cash" });
+    check("cash for the year at the office earns the discount", yr.status === 201 && yr.body.yearDiscount === "1800.00", yr.body);
+    const yPay = yr.body.payment?.id as string;
+    const yReceipt = yr.body.receipt?.id as string;
+    rd = (await rC1.get("/api/resident/dues")).body;
+    check("C1 has 36,000 in advance and sees its discount", rd.summary?.advance === "36000.00" && rd.payAhead.discounts.length === 1 && rd.payAhead.yearOffer === null, rd.payAhead);
+    rd = (await rC2.get("/api/resident/dues")).body;
+    check("C2 (same society) got nothing from C1's payment", rd.summary?.advance === "0.00" && rd.payAhead.discounts.length === 0 && rd.payAhead.yearOffer !== null, rd.payAhead);
+    const print = async (cl: Client) => {
+      const r = await fetch(`${BASE}/print/receipt/${yReceipt}?portal=resident`, { headers: { cookie: cl.cookie } });
+      return await r.text();
+    };
+    check("C1's printed receipt shows the discount", (await print(rC1)).includes("Full-year discount for"));
+    check("C2 cannot open C1's receipt", !(await print(rC2)).includes("Full-year discount for") && (await rC2.get(`/api/resident/receipts/${yReceipt}`)).status === 404);
+
+    await cC.put(`${S}/razorpay`, RZP);
+    const yo = await rC2.post("/api/resident/payments/razorpay/order", { amount: "34200" });
+    const yOrd = yo.body.checkout?.orderId as string;
+    const yRp = customerPays(yOrd);
+    yr = await rC2.post("/api/resident/payments/razorpay/verify", { razorpay_order_id: yOrd, razorpay_payment_id: yRp, razorpay_signature: hmac(RZP.keySecret, `${yOrd}|${yRp}`) });
+    rd = (await rC2.get("/api/resident/dues")).body;
+    check("online payment for the year earns it too", yr.body.confirmed === true && rd.summary?.advance === "36000.00" && rd.payAhead.discounts.length === 1, [yr.body, rd.payAhead]);
+
+    yr = await cC.post(`${M}/demands`, qRun, { "Idempotency-Key": `quarter-${stamp}` });
+    check("quarterly bills are made at full amount and paid from the advance", yr.status === 201 && yr.body.run?.totalAmount === "19200.00" && yr.body.advancesApplied === "19200.00", yr.body);
+    yr = await setFreq(cC, 12);
+    check("changing to yearly in mid-year -> 409", yr.status === 409 && yr.body.code === "PERIOD_NOT_COMPLETE", yr.body);
+    const [dRow] = (await db.execute(sql`SELECT journal_entry_id AS je FROM maintenance_year_discounts WHERE payment_id = ${yPay}`)).rows as Json[];
+    yr = await cC.post(`${A}/journals/${dRow.je}/reverse`, { reason: "direct", reversalDate: "2026-12-02" });
+    check("the discount entry cannot be reversed on its own -> 409", yr.status === 409 && yr.body.code === "USE_PAYMENT_REVERSAL", yr.body);
+    yr = await cC.post(`${P}/${yPay}/reverse`, { reason: "Cash was counterfeit" });
+    rd = (await rC1.get("/api/resident/dues")).body;
+    check("reversing the payment takes the discount back; the bill is due again", yr.status === 200 && rd.summary?.net === "9600.00" && rd.summary.advance === "0.00" && rd.payAhead.discounts.length === 0, [yr.body, rd.summary]);
+    rd = (await rC2.get("/api/resident/dues")).body;
+    check("C2's discount is untouched", rd.payAhead.discounts.length === 1 && rd.summary.advance === "26400.00", rd.summary);
+    check("an offer already used cannot be deleted -> 409", (await cC.del(`${YO}/${offerId}`)).status === 409);
+    check("it can be turned off", (await cC.patch(`${YO}/${offerId}`, { isActive: false })).status === 200 && (await rC1.get("/api/resident/dues")).body.payAhead.yearOffer === null);
+    const yAudit = (await db.execute(sql`SELECT action FROM audit_logs WHERE society_id = ${socC.id} AND entity_type = 'maintenance_year_offer'`)).rows.map((r) => (r as Json).action);
+    check("offer changes are audit-logged", ["maintenance.year_offer_created", "maintenance.year_offer_updated"].every((a) => yAudit.includes(a)), yAudit);
+    const integ = (await runIntegrityChecks(socC.id)).filter((x) => x.problems > 0);
+    check("every integrity check passes for C", integ.length === 0, integ);
+
     // ------------------------------------------------------------ 18. invariants
     console.log("\n[18] Ledger invariants");
     const tbEnd = await cA.get(`${A}/trial-balance?asOf=2027-03-31`);
@@ -971,6 +1071,7 @@ async function main() {
     await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT set_config('app.allow_ledger_purge', 'on', true)`);
       for (const id of ids.societies) {
+        await tx.execute(sql`DELETE FROM maintenance_year_discounts WHERE society_id = ${id}`);
         await tx.execute(sql`DELETE FROM receipts WHERE society_id = ${id}`);
         await tx.execute(sql`DELETE FROM payment_verifications WHERE society_id = ${id}`);
         await tx.execute(sql`DELETE FROM payment_allocations WHERE society_id = ${id}`);

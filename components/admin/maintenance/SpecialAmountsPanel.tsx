@@ -264,7 +264,7 @@ function OverrideModal({
             </Field>
           </>
         )}
-        <Field label="Special amount (₹ per bill)" hint="0 = this head is not charged to this unit.">
+        <Field label="Special amount (₹ per month)" hint="0 = this head is not charged to this unit.">
           <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className={`${inputCls} font-mono`} placeholder="2500" required autoFocus={!!override} />
         </Field>
         <Field label="Reason" hint="Kept with the special amount and in the audit log, e.g. “Committee resolution 12 Mar 2026”.">

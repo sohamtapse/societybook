@@ -13,9 +13,13 @@ import {
 } from "@/db/schema";
 import { AccountingError } from "@/lib/accounting/errors";
 import { fmt, money, ZERO } from "@/lib/accounting/money";
-import { getFlatLabels, getSystemAccounts, monthLabel, todayIst } from "./common";
+import { getFlatLabels, getSystemAccounts, todayIst } from "./common";
 import { flatLedgerPosition, flatOpenItems } from "./allocation";
 import { listDemands } from "./billing";
+import { paidUpToLabels, payAheadView } from "./pay-ahead";
+import { discountOfPayment } from "./year-discount";
+import { getBillingCycle } from "./billing-frequency";
+import { fromMonthIndex, monthIndexOfDate, periodLabel, periodStart } from "./period";
 import { MODE_LABEL, publicPayment, type PaymentMode } from "./payments";
 
 /** Current primary owner per flat (for registers and receipts). */
@@ -75,7 +79,11 @@ export async function flatOutstanding(params: { societyId: string; asOf?: string
     WHERE society_id = ${societyId} AND status = 'pending_verification' GROUP BY flat_id`);
   const pend = new Map((pending.rows as Array<{ flat_id: string; n: number; amt: string }>).map((r) => [r.flat_id, r]));
 
-  const [labels, owners] = await Promise.all([getFlatLabels(db, societyId), ownerNames(societyId)]);
+  const [labels, owners, paidUpTo] = await Promise.all([
+    getFlatLabels(db, societyId),
+    ownerNames(societyId),
+    paidUpToLabels(db, societyId),
+  ]);
   let tm = ZERO, ti = ZERO, ta = ZERO, to = ZERO;
   const rows = labels.map((f) => {
     const b = bal.get(f.id) ?? { m: ZERO, i: ZERO, a: ZERO };
@@ -92,6 +100,8 @@ export async function flatOutstanding(params: { societyId: string; asOf?: string
       interestDue: fmt(b.i),
       advance: fmt(b.a),
       net: fmt(b.m.plus(b.i).minus(b.a)),
+      /** Last month fully paid as of today, e.g. "March 2028"; null when nothing is billed or old dues are pending. */
+      paidUpTo: paidUpTo.get(f.id) ?? null,
       overdue: fmt(money(o?.overdue ?? "0")),
       overdueBills: o?.bills ?? 0,
       pendingVerification: pend.get(f.id)?.n ?? 0,
@@ -114,6 +124,9 @@ export async function flatOutstanding(params: { societyId: string; asOf?: string
 export async function collectionSummary(societyId: string) {
   const today = todayIst();
   const monthStart = today.slice(0, 8) + "01";
+  const now = monthIndexOfDate(today);
+  const { frequency, fyStartMonth } = await getBillingCycle(db, societyId);
+  const period = fromMonthIndex(periodStart(now, frequency, fyStartMonth));
   const [r] = (
     await db.execute(sql`
       SELECT
@@ -126,11 +139,15 @@ export async function collectionSummary(societyId: string) {
     await db.execute(sql`
       SELECT COALESCE(SUM(total_amount), 0)::text AS billed_month FROM maintenance_demands
       WHERE society_id = ${societyId} AND status = 'posted'
-        AND billing_year = ${Number(today.slice(0, 4))} AND billing_month = ${Number(today.slice(5, 7))}`)
+        AND billing_year * 12 + billing_month - 1 <= ${now}
+        AND billing_year * 12 + billing_month - 1 + period_months > ${now}`)
   ).rows as Array<{ billed_month: string }>;
   return {
     collectedThisMonth: r.collected_month,
+    /** Bills covering the current month (a quarterly bill counts in each of its months). */
     billedThisMonth: b.billed_month,
+    /** null for monthly billing; otherwise the current period, e.g. "Apr–Jun 2027". */
+    currentPeriodLabel: frequency === 1 ? null : periodLabel(period.year, period.month, frequency),
     pendingVerificationCount: r.pending_count,
     pendingVerificationAmount: r.pending_amount,
   };
@@ -150,7 +167,7 @@ export async function residentDues(societyId: string, flatId: string) {
     .where(and(eq(payments.societyId, societyId), eq(payments.flatId, flatId)))
     .orderBy(desc(payments.createdAt))
     .limit(50);
-  const owners = await ownerNames(societyId);
+  const [owners, payAhead] = await Promise.all([ownerNames(societyId), acc ? payAheadView(db, societyId, flatId) : null]);
   const overdue = demands.filter((d) => d.overdue).reduce((s, d) => s.plus(money(d.balance)), ZERO);
   return {
     flat: { id: flat.id, label: flat.label, flatNumber: flat.flatNumber, wingName: flat.wingName, buildingName: flat.buildingName, ownerName: owners.get(flatId) ?? null },
@@ -166,6 +183,7 @@ export async function residentDues(societyId: string, flatId: string) {
           overdue: fmt(overdue),
         }
       : null,
+    payAhead,
     demands,
     payments: pays
       .filter((p) => p.payment.status !== "initiated")
@@ -221,7 +239,7 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
   if (flatId) where.push(eq(receipts.flatId, flatId));
   const [r] = await db.select().from(receipts).where(and(...where)).limit(1);
   if (!r) throw new AccountingError("Receipt not found", "NOT_FOUND", 404);
-  const [[p], [society], [flat], owners, allocs] = await Promise.all([
+  const [[p], [society], [flat], owners, allocs, yearDiscount] = await Promise.all([
     db.select().from(payments).where(and(eq(payments.societyId, societyId), eq(payments.id, r.paymentId))).limit(1),
     db
       .select({
@@ -252,12 +270,14 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
         demandNumber: maintenanceDemands.demandNumber,
         billingMonth: maintenanceDemands.billingMonth,
         billingYear: maintenanceDemands.billingYear,
+        periodMonths: maintenanceDemands.periodMonths,
         billTotal: maintenanceDemands.totalAmount,
         billInterest: maintenanceDemands.interestAmount,
       })
       .from(paymentAllocations)
       .leftJoin(maintenanceDemands, and(eq(maintenanceDemands.societyId, paymentAllocations.societyId), eq(maintenanceDemands.id, paymentAllocations.demandId)))
       .where(and(eq(paymentAllocations.societyId, societyId), eq(paymentAllocations.paymentId, r.paymentId), eq(paymentAllocations.allocationType, "payment"))),
+    discountOfPayment(societyId, r.paymentId),
   ]);
   const allocated = allocs.reduce((s, a) => s.plus(money(a.amount)), ZERO);
   // The charge lines of each bill this payment settled (e.g. Maintenance ₹2,000 + Sinking fund ₹500),
@@ -297,7 +317,7 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
       reference: p.utrReference ?? p.chequeNumber ?? p.gatewayPaymentId,
     },
     allocations: allocs.map((a) => ({
-      label: a.demandNumber ? `${a.demandNumber} · ${monthLabel(a.billingYear!, a.billingMonth!)}` : "Previous dues (opening balance)",
+      label: a.demandNumber ? `${a.demandNumber} · ${periodLabel(a.billingYear!, a.billingMonth!, a.periodMonths!)}` : "Previous dues (opening balance)",
       amount: a.amount,
       principal: a.principal,
       interest: a.interest,
@@ -310,6 +330,7 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
         : null,
     })),
     advance: fmt(money(r.amount).minus(allocated)),
+    yearDiscount,
   };
 }
 
@@ -359,11 +380,13 @@ export async function flatDuesBreakdown(societyId: string, flatId: string) {
   const [flat] = await getFlatLabels(db, societyId, [flatId]);
   if (!flat) throw new AccountingError("Flat not found", "NOT_FOUND", 404);
   const acc = await getSystemAccounts(db, societyId);
-  const [position, items] = await Promise.all([
+  const [position, items, payAhead] = await Promise.all([
     flatLedgerPosition(db, societyId, flatId, acc),
     flatOpenItems(db, societyId, flatId, acc),
+    payAheadView(db, societyId, flatId),
   ]);
   return {
+    payAhead,
     flat: { id: flat.id, label: flat.label },
     position: {
       maintenanceDue: fmt(position.maintenanceReceivable),

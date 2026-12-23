@@ -33,12 +33,14 @@ import {
   type Demand,
   type PaymentMode,
 } from "@/components/collections/shared";
+import { periodLabel } from "@/lib/services/collections/period";
 import type { BillsFilter, MaintPanelProps } from "./MaintenanceClient";
 
 interface Run {
   id: string;
   billingYear: number;
   billingMonth: number;
+  periodMonths: number;
   demandCount: number;
   totalAmount: string;
   createdAt: string;
@@ -150,7 +152,7 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
         </div>
         {runLabel && (
           <div className="text-[11px] text-zinc-500 flex items-center gap-2">
-            Showing bills from the run for {MONTHS[runLabel.billingMonth - 1]} {runLabel.billingYear}
+            Showing bills from the run for {periodLabel(runLabel.billingYear, runLabel.billingMonth, runLabel.periodMonths)}
             <button className="underline cursor-pointer" onClick={() => set({ runId: undefined })}>
               show all
             </button>
@@ -164,7 +166,7 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
         <EmptyState
           icon={<FileStack className="w-8 h-8" />}
           title="No bills found"
-          hint={anyFilter ? "Try clearing the filters." : perms.canGenerate ? "Generate this month's bills from the Generate bills tab." : undefined}
+          hint={anyFilter ? "Try clearing the filters." : perms.canGenerate ? "Generate bills from the Generate bills tab." : undefined}
         />
       ) : (
         <>
@@ -358,7 +360,11 @@ function BillDetailModal({
                   <tr key={it.id}>
                     <td className={tdCls}>
                       {it.description}
-                      {basisText(it) && <span className="block text-[10px] text-zinc-500">{basisText(it)}</span>}
+                      {(basisText(it) || d.demand.periodMonths > 1) && (
+                        <span className="block text-[10px] text-zinc-500">
+                          {[basisText(it), d.demand.periodMonths > 1 ? `${d.demand.periodMonths} months` : ""].filter(Boolean).join(" × ")}
+                        </span>
+                      )}
                     </td>
                     <td className={`${tdCls} ${numCls}`}>{inr(it.amount)}</td>
                   </tr>
@@ -424,7 +430,7 @@ function BillDetailModal({
                 <form onSubmit={submitCancel} className="space-y-3">
                   <p className="text-[11px] text-zinc-500">
                     Cancelling posts a correction entry that reverses this bill in the ledger. The bill itself stays on record,
-                    marked cancelled. You can then generate a fresh bill for this flat and month.
+                    marked cancelled. You can then generate a fresh bill for this flat and period.
                   </p>
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div className="sm:col-span-2">

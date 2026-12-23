@@ -15,6 +15,8 @@ const schema = z.object({
   accountId: uuid.nullish(),
   fundId: uuid.nullish(),
   displayOrder: z.number().int().min(0).max(1000).optional(),
+  payAhead: z.boolean().optional(),
+  yearDiscount: z.boolean().optional(),
   /** Per-unit-type rates; rate null = not charged for that type. */
   typeRates: typeRatesSchema.optional(),
 });

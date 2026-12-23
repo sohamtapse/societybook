@@ -9,6 +9,8 @@ import { planBilling } from "@/lib/services/collections/billing";
 const generateSchema = z.object({
   billingYear: z.number().int().min(2000).max(2100),
   billingMonth: z.number().int().min(1).max(12),
+  // The period length shown to the user; refused if the society's frequency has changed since.
+  periodMonths: z.number().int().min(1).max(12).optional(),
   billDate: isoDate,
   dueDate: isoDate,
   flatIds: z.array(uuid).max(5000).optional(),
