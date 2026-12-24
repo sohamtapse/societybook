@@ -1,55 +1,56 @@
+import { and, eq, gt, inArray, lte, notInArray } from "drizzle-orm";
 import { db } from "@/db";
 import { societies, subscriptions } from "@/db/schema";
-import { and, eq, lte, inArray } from "drizzle-orm";
+import { logPlatformAction } from "@/lib/audit";
 
 /**
- * Reconciles expired society subscriptions and automatically suspends societies
- * whose active subscription period has ended.
- * Can be called during platform queries or scheduled cron jobs.
+ * Marks subscriptions whose period has ended as expired and suspends their societies, unless the
+ * society has another subscription that is still running. Extending the date on the platform
+ * Societies page brings a society back.
+ *
+ * Runs from `npm run maintenance` (daily) and when the platform Societies page is opened.
+ * `onlySocietyIds` limits it to some societies (used by the tests).
  */
-export async function reconcileExpiredSubscriptions() {
+export async function reconcileExpiredSubscriptions(onlySocietyIds?: string[]) {
   const now = new Date();
-
-  // Find all subscriptions that are marked 'active' but expiresAt <= now
-  const expiredSubs = await db
-    .select({
-      id: subscriptions.id,
-      societyId: subscriptions.societyId,
-    })
-    .from(subscriptions)
-    .where(
-      and(
-        eq(subscriptions.status, "active"),
-        lte(subscriptions.expiresAt, now)
-      )
-    );
-
-  if (expiredSubs.length === 0) {
-    return { count: 0 };
-  }
-
-  const expiredIds = expiredSubs.map((s) => s.id);
-  const societyIds = Array.from(new Set(expiredSubs.map((s) => s.societyId)));
-
-  await db.transaction(async (tx) => {
-    // 1. Mark subscription as expired
-    await tx
+  const suspended = await db.transaction(async (tx) => {
+    // The date is checked in the update itself, so a renewal made at the same moment is not lost.
+    const expired = await tx
       .update(subscriptions)
       .set({ status: "expired", updatedAt: now })
-      .where(inArray(subscriptions.id, expiredIds));
-
-    // 2. Automatically suspend the societies
-    await tx
+      .where(
+        and(
+          eq(subscriptions.status, "active"),
+          lte(subscriptions.expiresAt, now),
+          onlySocietyIds ? inArray(subscriptions.societyId, onlySocietyIds) : undefined
+        )
+      )
+      .returning({ societyId: subscriptions.societyId });
+    if (!expired.length) return [];
+    const running = tx
+      .select({ id: subscriptions.societyId })
+      .from(subscriptions)
+      .where(and(eq(subscriptions.status, "active"), gt(subscriptions.expiresAt, now)));
+    return tx
       .update(societies)
       .set({ status: "suspended", updatedAt: now })
       .where(
         and(
-          inArray(societies.id, societyIds),
-          eq(societies.status, "active")
+          inArray(societies.id, [...new Set(expired.map((s) => s.societyId))]),
+          eq(societies.status, "active"),
+          notInArray(societies.id, running)
         )
-      );
+      )
+      .returning({ id: societies.id, code: societies.code });
   });
-
-  return { count: expiredSubs.length, societyIds };
+  for (const s of suspended) {
+    await logPlatformAction({
+      societyId: s.id,
+      action: "society.suspend_expired",
+      entityType: "societies",
+      entityId: s.id,
+      metadata: { code: s.code, reason: "subscription period ended" },
+    });
+  }
+  return { suspended };
 }
-

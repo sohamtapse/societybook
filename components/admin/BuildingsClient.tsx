@@ -27,8 +27,10 @@ export interface BuildingWithWings {
 
 export function BuildingsClient({
   initialBuildings,
+  canCreate,
 }: {
   initialBuildings: BuildingWithWings[];
+  canCreate: boolean;
 }) {
   const toast = useToast();
   const [buildingsList, setBuildingsList] = useState<BuildingWithWings[]>(initialBuildings);
@@ -154,7 +156,7 @@ export function BuildingsClient({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        {canCreate && <div className="flex items-center gap-2.5">
           <button
             onClick={() => {
               setSelectedBuildingId(buildingsList[0]?.id || "");
@@ -176,7 +178,7 @@ export function BuildingsClient({
             <Plus className="w-4 h-4" />
             <span>Add Building</span>
           </button>
-        </div>
+        </div>}
       </div>
 
       {/* Summary Stats */}
@@ -248,7 +250,7 @@ export function BuildingsClient({
               </div>
 
               {/* Quick Add Wing Button */}
-              <button
+              {canCreate && <button
                 onClick={() => {
                   setSelectedBuildingId(bldg.id);
                   setAddWingOpen(true);
@@ -257,7 +259,7 @@ export function BuildingsClient({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Add Wing to {bldg.name}</span>
-              </button>
+              </button>}
             </div>
           ))
         )}

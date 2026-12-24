@@ -140,6 +140,7 @@ Before a release, run the full test set against a staging copy (a Neon branch):
 npx next build && npx next start -p 3100
 npx tsx scripts/verify-m8-routes.ts http://localhost:3100   # and verify-m3 ... m7
 npx tsx scripts/verify-meetings-routes.ts http://localhost:3100
+npx tsx scripts/verify-staff-routes.ts http://localhost:3100
 npx vitest run
 npx tsx scripts/load-test.ts http://localhost:3100 --users 40 --seconds 60
 ```
@@ -237,7 +238,11 @@ Run daily (cron, Vercel Cron, or a scheduled GitHub Action):
 npm run maintenance
 ```
 
-It removes error events older than 30 days, login attempts older than 90 days, sessions 30 days
+It suspends societies whose subscription period has ended (unless another subscription is still
+running) and prints their codes. Nothing is deleted: extending the date on the platform Societies
+page brings a society back. Opening that page does the same check.
+
+It also removes error events older than 30 days, login attempts older than 90 days, sessions 30 days
 past expiry, and audit-log rows older than the retention window. Platform admins can also run the
 operational part from `POST /api/platform/monitoring` with `{"action": "purge"}`.
 

@@ -4,6 +4,7 @@ import { eq, and, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { societyRoles, rolePermissions, permissions } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
+import { assertCanChangeRole } from "@/lib/auth/staff-guard";
 import { logSocietyAction } from "@/lib/audit";
 
 const updatePermissionsSchema = z.object({
@@ -85,7 +86,7 @@ export async function PUT(
       );
     }
 
-    const { permissionIds } = parsed.data;
+    const permissionIds = [...new Set(parsed.data.permissionIds)];
 
     // Verify role belongs to staff's society
     const [roleRecord] = await db
@@ -97,6 +98,18 @@ export async function PUT(
     if (!roleRecord) {
       return Response.json({ error: "Role not found in your society" }, { status: 404 });
     }
+
+    const catalog = await db.select({ id: permissions.id, code: permissions.code }).from(permissions);
+    if (permissionIds.some((id) => !catalog.some((p) => p.id === id))) {
+      return Response.json({ error: "Unknown permission" }, { status: 400 });
+    }
+    const current = await db
+      .select({ id: rolePermissions.permissionId })
+      .from(rolePermissions)
+      .where(and(eq(rolePermissions.roleId, roleId), eq(rolePermissions.societyId, staff.societyId)));
+    const had = new Set(current.map((c) => c.id));
+    const wanted = new Set(permissionIds);
+    assertCanChangeRole(staff, roleRecord, catalog.filter((p) => had.has(p.id) !== wanted.has(p.id)).map((p) => p.code));
 
     // Replace assigned permissions atomically
     await db.transaction(async (tx) => {

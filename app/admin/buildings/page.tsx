@@ -2,7 +2,8 @@ import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { buildings, wings } from "@/db/schema";
-import { requireSocietyStaff, AuthorizationError } from "@/lib/auth/context";
+import { AuthorizationError } from "@/lib/auth/context";
+import { requireAnyPermission } from "@/lib/services/bank/route-helpers";
 import { BuildingsClient, BuildingWithWings } from "@/components/admin/BuildingsClient";
 import { AccessDenied } from "@/components/admin/AccessDenied";
 
@@ -11,7 +12,7 @@ export const instant = false;
 export default async function AdminBuildingsPage() {
   let staff;
   try {
-    staff = await requireSocietyStaff(undefined, "flats.view");
+    staff = await requireAnyPermission(["flats.view", "buildings.create"]);
   } catch (err: unknown) {
     if (err instanceof AuthorizationError && !err.message.toLowerCase().includes("suspended")) {
       return <AccessDenied section="Buildings & Wings" requiredPermission="flats.view" />;
@@ -62,5 +63,10 @@ export default async function AdminBuildingsPage() {
       })),
   }));
 
-  return <BuildingsClient initialBuildings={structured} />;
+  return (
+    <BuildingsClient
+      initialBuildings={structured}
+      canCreate={!!staff.isSystemAdmin || !!staff.permissions?.has("buildings.create")}
+    />
+  );
 }

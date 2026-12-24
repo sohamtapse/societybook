@@ -487,3 +487,9 @@ New societies get the categories and the role from `lib/services/roles/standard.
 **Routes:** `/api/admin/meetings` (list, create), `/[id]` (read, change), `/[id]/status` (held / cancel / reopen), `/plans/[id]`, `/staff`, `/reminders`; `/api/resident/meetings`, `/[id]`, `/reminders`. **Screens:** `/admin/meetings`, the reminder on every admin page and in the resident portal, and meetings in the portal's Notices tab.
 
 **Tests:** `tests/meetings.test.ts` (27), `scripts/verify-meetings-routes.ts` (82 live HTTP checks).
+
+---
+
+## Staff, roles and settings permissions
+
+`staff.manage` (add staff, reset passwords), `staff.manage_roles` (create roles, change their permissions), `buildings.create` (buildings and wings) and `society.manage_settings` can be given to any role. Run `npx tsx scripts/seed.ts` to add them to an existing database. The limits on the first two are in `lib/auth/staff-guard.ts`: nobody hands out, changes or takes over more than they hold, and a person who also belongs to another society cannot have their password reset here. Tests: `scripts/verify-staff-routes.ts` (49 live checks).

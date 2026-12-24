@@ -4,6 +4,7 @@ import { eq, and, count } from "drizzle-orm";
 import { db } from "@/db";
 import { users, userSocietyRoles, societyRoles, societyLimits } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
+import { assertCanAssignRole } from "@/lib/auth/staff-guard";
 import { hashPassword } from "@/lib/auth/password";
 import { generateSecureTemporaryPassword } from "@/lib/services/provisioning";
 import { logSocietyAction } from "@/lib/audit";
@@ -81,6 +82,7 @@ export async function POST(request: NextRequest) {
     if (!roleRecord) {
       return Response.json({ error: "Role not found in your society" }, { status: 404 });
     }
+    await assertCanAssignRole(staff, roleRecord);
 
     const result = await db.transaction(async (tx) => {
       // 1. Enforce maxUsers limit

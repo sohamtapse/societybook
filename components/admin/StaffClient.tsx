@@ -58,14 +58,22 @@ export function StaffClient({
   allPermissions,
   residentsList = [],
   maxUsersAllowed,
+  you,
 }: {
   initialStaff: StaffUser[];
   initialRoles: SocietyRoleItem[];
   allPermissions: PermissionItem[];
   residentsList?: ResidentOption[];
   maxUsersAllowed: number;
+  /** The signed-in person: the server applies the same rules (lib/auth/staff-guard.ts). */
+  you: { id: string; isAdmin: boolean; permissions: string[] };
 }) {
   const toast = useToast();
+  const has = (code: string) => you.isAdmin || you.permissions.includes(code);
+  const canManageStaff = has("staff.manage");
+  const canManageRoles = has("staff.manage_roles");
+  const canReset = (u: StaffUser) => canManageStaff && (you.isAdmin || !u.roleIsAdmin);
+  const assignableRoles = (roles: SocietyRoleItem[]) => roles.filter((r) => you.isAdmin || !r.isSystemAdmin);
   const [activeTab, setActiveTab] = useState<"users" | "roles">("users");
   const [staffList, setStaffList] = useState<StaffUser[]>(initialStaff);
   const [rolesList, setRolesList] = useState<SocietyRoleItem[]>(initialRoles);
@@ -82,7 +90,7 @@ export function StaffClient({
   const [staffName, setStaffName] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
   const [staffPhone, setStaffPhone] = useState("");
-  const [staffRoleId, setStaffRoleId] = useState(initialRoles[0]?.id || "");
+  const [staffRoleId, setStaffRoleId] = useState(assignableRoles(initialRoles)[0]?.id || "");
   const [staffInitialPassword, setStaffInitialPassword] = useState("");
 
   // Reset Staff Password modal
@@ -322,7 +330,7 @@ export function StaffClient({
         </div>
 
         <div className="flex items-center gap-2.5">
-          {activeTab === "users" ? (
+          {activeTab === "users" ? canManageStaff && (
             <button
               onClick={() => {
                 setAddStaffOpen(true);
@@ -333,7 +341,7 @@ export function StaffClient({
               <Plus className="w-4 h-4" />
               <span>Add Staff User</span>
             </button>
-          ) : (
+          ) : canManageRoles && (
             <button
               onClick={() => {
                 setAddRoleOpen(true);
@@ -437,7 +445,7 @@ export function StaffClient({
                     </span>
                   </div>
 
-                  <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/60">
+                  {canReset(user) && <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/60">
                     <button
                       onClick={() => openResetModal(user)}
                       className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
@@ -445,7 +453,7 @@ export function StaffClient({
                       <KeyRound className="w-3.5 h-3.5 text-amber-500" />
                       Reset Password
                     </button>
-                  </div>
+                  </div>}
                 </div>
               ))
             )}
@@ -509,13 +517,13 @@ export function StaffClient({
                         </td>
 
                         <td className="px-4 py-3.5 text-right">
-                          <button
+                          {canReset(user) && <button
                             onClick={() => openResetModal(user)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors text-[11px] font-medium"
                           >
                             <KeyRound className="w-3 h-3 text-amber-500" />
                             Reset Key
-                          </button>
+                          </button>}
                         </td>
                       </tr>
                     ))
@@ -559,7 +567,7 @@ export function StaffClient({
                 </p>
               </div>
 
-              {!role.isSystemAdmin ? (
+              {!role.isSystemAdmin ? canManageRoles && (
                 <button
                   onClick={() => openPermissionsModal(role)}
                   className="w-full py-1.5 rounded-lg text-xs font-semibold border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
@@ -668,7 +676,7 @@ export function StaffClient({
                   onChange={(e) => setStaffRoleId(e.target.value)}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100"
                 >
-                  {rolesList.map((r) => (
+                  {assignableRoles(rolesList).map((r) => (
                     <option key={r.id} value={r.id}>{r.name}</option>
                   ))}
                 </select>
@@ -790,7 +798,7 @@ export function StaffClient({
                   <Shield className="w-5 h-5 text-emerald-600" />
                   <span>Configure Permissions &mdash; {selectedRole.name}</span>
                 </h2>
-                <p className="text-[11px] text-zinc-400 mt-0.5">Select modules and actions allowed for this role.</p>
+                <p className="text-[11px] text-zinc-400 mt-0.5">{you.isAdmin ? "Select modules and actions allowed for this role." : "You can only change permissions you have yourself."}</p>
               </div>
               <button
                 onClick={() => setPermModalOpen(false)}
@@ -813,6 +821,7 @@ export function StaffClient({
                       <input
                         type="checkbox"
                         checked={isChecked}
+                        disabled={!has(perm.code)}
                         onChange={(e) => {
                           if (e.target.checked) {
                             setSelectedRolePermIds((prev) => [...prev, perm.id]);

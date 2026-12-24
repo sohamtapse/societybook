@@ -165,6 +165,11 @@ export default async function AdminStaffPage() {
       allPermissions={catalogPermissions}
       residentsList={formattedResidents}
       maxUsersAllowed={limitRecord?.maxUsers ?? 10}
+      you={{
+        id: staff.id,
+        isAdmin: !!staff.isSystemAdmin,
+        permissions: [...(staff.permissions ?? [])],
+      }}
     />
   );
 }

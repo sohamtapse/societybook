@@ -5,6 +5,7 @@ import { eq, and, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users, userSocietyRoles } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
+import { assertCanResetPassword } from "@/lib/auth/staff-guard";
 import { hashPassword } from "@/lib/auth/password";
 import { generateSecureTemporaryPassword } from "@/lib/services/provisioning";
 import { logSocietyAction } from "@/lib/audit";
@@ -66,6 +67,8 @@ export async function POST(
         { status: 404 }
       );
     }
+
+    await assertCanResetPassword(staff, membership.userId);
 
     const passwordToSet =
       parsed.data.newPassword && parsed.data.newPassword.length > 0

@@ -12,6 +12,7 @@ import {
   Receipt,
   FileText,
   Loader2,
+  MessageSquareWarning,
   Save,
   ShieldCheck,
 } from "lucide-react";
@@ -269,6 +270,30 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
               </span>
               <span className="block text-[11px] text-zinc-500 mt-0.5">
                 When on, the person who enters a bill cannot approve it. A second authorised person must approve it before it is posted to the books.
+              </span>
+            </span>
+          </label>
+        </div>
+
+        {/* Resident portal */}
+        <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <MessageSquareWarning className="w-4 h-4 text-emerald-600" />
+            <span>Resident Complaints</span>
+          </div>
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={complaintsVisible}
+              onChange={(e) => setComplaintsVisible(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-emerald-600"
+            />
+            <span>
+              <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Residents can see and send complaints in their portal
+              </span>
+              <span className="block text-[11px] text-zinc-500 mt-0.5">
+                When off, the Complaints tab is hidden from residents and they cannot send new ones. Complaints already sent stay with the staff.
               </span>
             </span>
           </label>
