@@ -25,3 +25,42 @@ body {
   font-family: var(--font-sans), sans-serif;
   overflow-x: hidden;
 }
+
+/* Thin scrollbar without arrows, for the page itself and for menus. */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.thin-scrollbar::-webkit-scrollbar {
+  width: 8px;
+}
+.thin-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+html::-webkit-scrollbar-button,
+body::-webkit-scrollbar-button,
+.thin-scrollbar::-webkit-scrollbar-button {
+  display: none;
+}
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track,
+.thin-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background: rgb(161 161 170 / 0.6);
+  border-radius: 9999px;
+}
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover,
+.thin-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgb(161 161 170 / 0.95);
+}
+/* Firefox. Not for Chrome, where these would switch the rules above off. */
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  .thin-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(161 161 170 / 0.6) transparent;
+  }
+}

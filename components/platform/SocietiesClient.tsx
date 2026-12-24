@@ -114,6 +114,17 @@ export function SocietiesClient({
   const [editState, setEditState] = useState("");
   const [editExpiresAt, setEditExpiresAt] = useState("");
 
+  /** Suspended because its subscription ended: a new date in the future brings it back. */
+  const endedAndSuspended = (soc: SocietyRow | null) =>
+    !!soc && soc.status === "suspended" && !!soc.subExpiresAt && new Date(soc.subExpiresAt) <= new Date();
+
+  function changeExpiry(value: string) {
+    setEditExpiresAt(value);
+    if (endedAndSuspended(editingSociety)) {
+      setEditStatus(value && new Date(value) > new Date() ? "active" : "suspended");
+    }
+  }
+
   function openEditModal(soc: SocietyRow) {
     setEditingSociety(soc);
     setEditName(soc.name);
@@ -245,7 +256,11 @@ export function SocietiesClient({
         )
       );
 
-      toast.success("Society updated");
+      if (editStatus === "active" && data.society.status === "suspended") {
+        toast.warning("Saved, but still suspended: the subscription expiry date has passed.");
+      } else {
+        toast.success("Society updated");
+      }
       setEditModalOpen(false);
       setEditingSociety(null);
     } catch (err) {
@@ -605,11 +620,13 @@ export function SocietiesClient({
                 <input
                   type="date"
                   value={editExpiresAt}
-                  onChange={(e) => setEditExpiresAt(e.target.value)}
+                  onChange={(e) => changeExpiry(e.target.value)}
                   className="w-full px-2.5 py-1.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-md text-zinc-900 dark:text-white font-mono focus:ring-1 focus:ring-zinc-500 focus:outline-none"
                 />
                 <p className="text-[10px] text-zinc-500 mt-0.5">
-                  Societies automatically suspend once this date has passed.
+                  {endedAndSuspended(editingSociety)
+                    ? "The subscription has ended. Choose a future date to make this society active again."
+                    : "Societies automatically suspend once this date has passed."}
                 </p>
               </div>
 

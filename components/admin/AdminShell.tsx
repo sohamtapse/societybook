@@ -214,9 +214,10 @@ export function AdminShell({ children }: AdminShellProps) {
 
   const sidebarContent = (
     <div className="flex flex-col justify-between h-full text-zinc-700 dark:text-zinc-300">
-      <div>
+      {/* The brand and the footer stay in place; only the menu between them scrolls. */}
+      <div className="flex flex-col flex-1 min-h-0">
         {/* Brand */}
-        <div className="h-16 px-6 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/80">
+        <div className="h-16 shrink-0 px-6 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/80">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-emerald-600 dark:bg-emerald-500 flex items-center justify-center text-white font-bold text-sm tracking-wider shadow-xs">
               SB
@@ -242,7 +243,7 @@ export function AdminShell({ children }: AdminShellProps) {
         </div>
 
         {/* Navigation Sections */}
-        <div className="px-3 py-5 space-y-6">
+        <div className="px-3 py-5 space-y-6 flex-1 min-h-0 overflow-y-auto overscroll-contain thin-scrollbar">
           {/* Core Management */}
           <div className="space-y-1">
             <div className="px-3 pb-2 text-[10px] font-mono uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
@@ -306,7 +307,7 @@ export function AdminShell({ children }: AdminShellProps) {
       </div>
 
       {/* Footer Details */}
-      <div className="p-4 border-t border-zinc-200 dark:border-zinc-800/80 space-y-3">
+      <div className="shrink-0 p-4 border-t border-zinc-200 dark:border-zinc-800/80 space-y-3">
         {userInfo?.email && (
           <div className="px-2.5 py-2 rounded-md bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200/60 dark:border-zinc-800/60 text-[11px] space-y-1">
             <div className="flex items-center justify-between gap-1.5 text-zinc-500 dark:text-zinc-400 font-mono text-[10px]">

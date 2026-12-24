@@ -83,6 +83,12 @@ export async function PATCH(
       if (data.subscriptionExpiresAt !== undefined) {
         const newExpiry = new Date(data.subscriptionExpiresAt);
         const isFuture = newExpiry > new Date();
+        const before = await tx
+          .select({ status: subscriptions.status, expiresAt: subscriptions.expiresAt })
+          .from(subscriptions)
+          .where(eq(subscriptions.societyId, societyId));
+        const hadExpired =
+          before.length > 0 && before.every((s) => s.status === "expired" || s.expiresAt <= new Date());
 
         await tx
           .update(subscriptions)
@@ -100,9 +106,9 @@ export async function PATCH(
             .set({ status: "suspended", updatedAt: new Date() })
             .where(eq(societies.id, societyId));
           updatedSoc.status = "suspended";
-        } else if (data.status === undefined && existing.status === "suspended") {
-          // Only auto-reactivate if the admin did NOT explicitly provide a status
-          // and was merely extending an expired subscription
+        } else if (data.status === undefined && existing.status === "suspended" && hadExpired) {
+          // Extending an ended subscription brings the society back. A society suspended while its
+          // subscription was running was suspended on purpose and stays so.
           await tx
             .update(societies)
             .set({ status: "active", updatedAt: new Date() })

@@ -147,7 +147,7 @@ export function PlatformShell({ children }: PlatformShellProps) {
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 flex antialiased selection:bg-zinc-200 dark:selection:bg-zinc-800 transition-colors">
       {/* Desktop Sidebar (hidden on mobile, visible on md+) */}
-      <aside className="hidden md:flex md:w-64 border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 flex-col shrink-0 min-h-screen">
+      <aside className="hidden md:flex md:w-64 border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 flex-col shrink-0 sticky top-0 h-screen overflow-y-auto thin-scrollbar">
         {sidebarContent}
       </aside>
 
