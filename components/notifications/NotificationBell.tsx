@@ -77,8 +77,12 @@ export function NotificationBell({
     const onVisible = () => {
       if (document.visibilityState === "visible" && Date.now() - lastLoad.current >= FRESH_MS) void load();
     };
+    // Something else on the page (the meeting reminder) has just added a notification.
+    const onAdded = () => void load();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("sb:notifications", onAdded);
     return () => {
+      window.removeEventListener("sb:notifications", onAdded);
       clearTimeout(first);
       clearInterval(t);
       document.removeEventListener("visibilitychange", onVisible);

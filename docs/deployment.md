@@ -75,6 +75,7 @@ npm run db:expenses                  # M5: vendors, bills, funds
 npm run db:reporting                 # M6: reports, bank reconciliation
 npm run db:audit                     # M7: year closing, audit module
 npm run db:m8                        # M8: complaints, notices, notifications, sessions, monitoring
+npm run db:meetings                  # society meetings and reminders
 npx tsx scripts/seed.ts              # permissions catalogue and plans
 SUPERADMIN_PASSWORD='<12+ chars>' npx tsx scripts/seed-superadmin.ts
 npx tsx scripts/check-schema-drift.ts   # must print "Drizzle schema matches the database"
@@ -95,6 +96,7 @@ the milestones that are new since the last deploy, then deploy the code:
 ```bash
 npm run db:collections                # re-apply after billing changes (e.g. extra bills, unit types, special amounts, billing frequency, full-year discount)
 npm run db:m8                         # e.g. upgrading from Milestone 7 to 8
+npm run db:meetings                   # society meetings and reminders
 npx tsx scripts/seed.ts               # adds any new permissions; safe to repeat
 npx tsx scripts/check-schema-drift.ts
 npm run check:integrity               # must pass before and after
@@ -137,6 +139,7 @@ Before a release, run the full test set against a staging copy (a Neon branch):
 ```bash
 npx next build && npx next start -p 3100
 npx tsx scripts/verify-m8-routes.ts http://localhost:3100   # and verify-m3 ... m7
+npx tsx scripts/verify-meetings-routes.ts http://localhost:3100
 npx vitest run
 npx tsx scripts/load-test.ts http://localhost:3100 --users 40 --seconds 60
 ```

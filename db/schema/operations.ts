@@ -5,6 +5,7 @@ import {
   text,
   boolean,
   integer,
+  time,
   timestamp,
   date,
   index,
@@ -232,6 +233,113 @@ export const notices = pgTable(
   ]
 );
 
+/** A repeating schedule of society meetings (monthly, quarterly, half-yearly or yearly). */
+export const meetingPlans = pgTable(
+  "meeting_plans",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    title: varchar("title", { length: 200 }).notNull(),
+    frequencyMonths: integer("frequency_months").notNull(), // 1 | 3 | 6 | 12
+    repeatBy: varchar("repeat_by", { length: 16 }).notNull(), // date | weekday
+    /** The meeting the repetition is counted from: its day of the month, or its weekday in the month. */
+    anchorDate: date("anchor_date").notNull(),
+    startTime: time("start_time").notNull(),
+    endTime: time("end_time"),
+    venue: varchar("venue", { length: 255 }).notNull(),
+    remindDays: integer("remind_days").notNull().default(7),
+    isActive: boolean("is_active").notNull().default(true),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("meeting_plans_society_id_id_uq").on(table.societyId, table.id),
+    check("meeting_plans_frequency_chk", sql`${table.frequencyMonths} IN (1, 3, 6, 12)`),
+    check("meeting_plans_repeat_chk", sql`${table.repeatBy} IN ('date', 'weekday')`),
+    check("meeting_plans_time_chk", sql`${table.endTime} IS NULL OR ${table.endTime} > ${table.startTime}`),
+    check("meeting_plans_remind_chk", sql`${table.remindDays} BETWEEN 1 AND 60`),
+  ]
+);
+
+export const meetings = pgTable(
+  "meetings",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    /** null = a single meeting that does not repeat. */
+    planId: uuid("plan_id"),
+    /** The date the schedule gave it; differs from meetingDate when this one meeting was moved. */
+    occurrenceDate: date("occurrence_date"),
+    title: varchar("title", { length: 200 }).notNull(),
+    meetingDate: date("meeting_date").notNull(),
+    startTime: time("start_time").notNull(),
+    endTime: time("end_time"),
+    venue: varchar("venue", { length: 255 }).notNull(),
+    remindDays: integer("remind_days").notNull().default(7),
+    /** Who is reminded besides the society admins, who always are. */
+    audience: varchar("audience", { length: 16 }).notNull().default("admins"), // admins | chosen | staff | everyone
+    status: varchar("status", { length: 16 }).notNull().default("scheduled"), // scheduled | held | cancelled
+    agenda: text("agenda"),
+    minutes: text("minutes"),
+    /** Minutes are for those who see all meetings until shared with everyone invited. */
+    shareMinutes: boolean("share_minutes").notNull().default(false),
+    cancelReason: varchar("cancel_reason", { length: 500 }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    closedByUserId: uuid("closed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique("meetings_society_id_id_uq").on(table.societyId, table.id),
+    foreignKey({
+      columns: [table.societyId, table.planId],
+      foreignColumns: [meetingPlans.societyId, meetingPlans.id],
+      name: "meetings_plan_fk",
+    }),
+    uniqueIndex("meetings_plan_occurrence_uq")
+      .on(table.societyId, table.planId, table.occurrenceDate)
+      .where(sql`${table.planId} IS NOT NULL`),
+    index("meetings_society_date_idx").on(table.societyId, table.status, table.meetingDate),
+    check("meetings_plan_chk", sql`(${table.planId} IS NULL) = (${table.occurrenceDate} IS NULL)`),
+    check("meetings_time_chk", sql`${table.endTime} IS NULL OR ${table.endTime} > ${table.startTime}`),
+    check("meetings_remind_chk", sql`${table.remindDays} BETWEEN 1 AND 60`),
+    check("meetings_audience_chk", sql`${table.audience} IN ('admins', 'chosen', 'staff', 'everyone')`),
+    check("meetings_status_chk", sql`${table.status} IN ('scheduled', 'held', 'cancelled')`),
+    check("meetings_closed_chk", sql`(${table.status} = 'scheduled') = (${table.closedAt} IS NULL)`),
+  ]
+);
+
+/** Staff chosen for a meeting whose audience is "chosen". */
+export const meetingInvitees = pgTable(
+  "meeting_invitees",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "cascade" }),
+    meetingId: uuid("meeting_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.meetingId],
+      foreignColumns: [meetings.societyId, meetings.id],
+      name: "meeting_invitees_meeting_fk",
+    }).onDelete("cascade"),
+    unique("meeting_invitees_uq").on(table.societyId, table.meetingId, table.userId),
+  ]
+);
+
 /** In-app notifications for staff (per society) and resident portal accounts. */
 export const notifications = pgTable(
   "notifications",
@@ -249,6 +357,8 @@ export const notifications = pgTable(
     entityType: varchar("entity_type", { length: 64 }),
     entityId: uuid("entity_id"),
     readAt: timestamp("read_at", { withTimezone: true }),
+    /** Set on reminders: each person gets a given key once. */
+    dedupeKey: varchar("dedupe_key", { length: 128 }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -261,6 +371,12 @@ export const notifications = pgTable(
       "notifications_recipient_chk",
       sql`(${table.recipientType} = 'staff' AND ${table.userId} IS NOT NULL AND ${table.portalAccountId} IS NULL) OR (${table.recipientType} = 'resident' AND ${table.portalAccountId} IS NOT NULL AND ${table.userId} IS NULL)`
     ),
+    uniqueIndex("notifications_staff_dedupe_uq")
+      .on(table.societyId, table.userId, table.dedupeKey)
+      .where(sql`${table.dedupeKey} IS NOT NULL AND ${table.userId} IS NOT NULL`),
+    uniqueIndex("notifications_resident_dedupe_uq")
+      .on(table.societyId, table.portalAccountId, table.dedupeKey)
+      .where(sql`${table.dedupeKey} IS NOT NULL AND ${table.portalAccountId} IS NOT NULL`),
   ]
 );
 

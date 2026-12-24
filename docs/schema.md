@@ -461,3 +461,29 @@ New societies get the categories and the role from `lib/services/roles/standard.
 **Deferred:**
 - email / SMS notifications
 
+---
+
+## Society meetings
+
+**Deploy order:** Milestone 8 → `npm run db:meetings` → `npx tsx scripts/seed.ts` → deploy code. `db/sql/meetings_schema.sql` is idempotent and only adds: three tables, `notifications.dedupe_key`, and the permissions `meetings.view` and `meetings.manage`.
+
+| Table | Purpose | Key columns & constraints |
+| --- | --- | --- |
+| `meeting_plans` | A repeating schedule | `frequency_months` ∈ 1 / 3 / 6 / 12, `repeat_by` ∈ date / weekday, `anchor_date` (the repetition is counted from it), `start_time`, `end_time`, `venue`, `remind_days` (1 to 60, default 7), `is_active` |
+| `meetings` | One meeting | `plan_id` → plans `(society_id, id)`, null for a single meeting; `occurrence_date` (the schedule's date) and `meeting_date` (when it is held); `audience` ∈ admins / chosen / staff / everyone; `status` ∈ scheduled / held / cancelled; `agenda`, `minutes`, `share_minutes`; unique `(society_id, plan_id, occurrence_date)` |
+| `meeting_invitees` | Staff chosen for a meeting | → meetings `(society_id, id)`, users |
+| `notifications` (extended) | In-app notifications | `dedupe_key`: a given key reaches each person once |
+
+**Rules** (`lib/services/meetings/meetings.ts`; date rules in `schedule.ts`):
+- Society admins are always reminded. The audience adds chosen staff, all staff, or all staff and residents.
+- A reminder shows from `remind_days` before the meeting until it starts (until the end of that day for those who do not manage meetings), on every page, and once in the person's notification bell. Closing it hides it until the next day, the next login or a change of date or time. In-app only: no email, SMS or WhatsApp.
+- There is no background job. When anyone of the society opens the app, each active schedule without a coming meeting gets its next one: same time and place as the schedule, same people as its previous meeting. Months nobody opened the app are skipped.
+- Same weekday means the first to fourth weekday of the month; a date after the 28th means the last one. Same date uses the month's last day when the month is shorter.
+- Moving one meeting does not shift the later ones. Changing the schedule changes its next meeting too. Stopping it keeps the meeting already planned.
+- After the start time, those with `meetings.manage` are asked whether it was held. Minutes can be written once it was, and stay with those who see all meetings until shared.
+- A change of date, time or place, or a cancellation, notifies everyone the meeting is for, except the person who made it.
+- Without `meetings.view` or `meetings.manage`, staff see only the meetings they are reminded of; residents only those for everyone.
+
+**Routes:** `/api/admin/meetings` (list, create), `/[id]` (read, change), `/[id]/status` (held / cancel / reopen), `/plans/[id]`, `/staff`, `/reminders`; `/api/resident/meetings`, `/[id]`, `/reminders`. **Screens:** `/admin/meetings`, the reminder on every admin page and in the resident portal, and meetings in the portal's Notices tab.
+
+**Tests:** `tests/meetings.test.ts` (27), `scripts/verify-meetings-routes.ts` (82 live HTTP checks).

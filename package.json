@@ -14,6 +14,7 @@
     "db:reporting": "tsx scripts/apply-sql.ts db/sql/reporting_schema.sql",
     "db:audit": "tsx scripts/apply-sql.ts db/sql/audit_schema.sql",
     "db:m8": "tsx scripts/apply-sql.ts db/sql/m8_schema.sql",
+    "db:meetings": "tsx scripts/apply-sql.ts db/sql/meetings_schema.sql",
     "maintenance": "tsx scripts/maintenance.ts",
     "check:integrity": "tsx scripts/check-integrity.ts"
   },

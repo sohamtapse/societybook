@@ -21,9 +21,11 @@ import {
   ClipboardCheck,
   MessageSquareWarning,
   Megaphone,
+  CalendarClock,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { flashToast, toastError, useToast } from "@/components/ui/toast";
+import { MeetingBanner } from "@/components/meetings/MeetingBanner";
 import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
 
 interface AdminShellProps {
@@ -55,8 +57,13 @@ export function AdminShell({ children }: AdminShellProps) {
         ? { path: "/admin/complaints", hash: `complaint=${n.entityId}` }
         : n.entityType === "notice" && n.entityId
           ? { path: "/admin/notices", hash: `notice=${n.entityId}` }
-          : null;
-    if (!target) return;
+          : n.entityType === "meeting" && n.entityId
+            ? { path: "/admin/meetings", hash: `meeting=${n.entityId}` }
+            : null;
+    if (target) openAt(target);
+  }
+
+  function openAt(target: { path: string; hash: string }) {
     if (pathname === target.path) window.location.hash = target.hash;
     else router.push(`${target.path}#${target.hash}`);
   }
@@ -143,6 +150,8 @@ export function AdminShell({ children }: AdminShellProps) {
       icon: Megaphone,
       requiredAny: ["notices.view", "notices.manage"],
     },
+    // Every staff member: without a meetings permission it lists only the meetings they are invited to.
+    { label: "Meetings", href: "/admin/meetings", icon: CalendarClock },
     {
       label: "Society Settings",
       href: "/admin/settings",
@@ -390,6 +399,13 @@ export function AdminShell({ children }: AdminShellProps) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {userInfo && (
+            <MeetingBanner
+              base="/api/admin/meetings"
+              loginPath="/login"
+              onOpen={(id) => openAt({ path: "/admin/meetings", hash: `meeting=${id}` })}
+            />
+          )}
           {children}
         </main>
       </div>

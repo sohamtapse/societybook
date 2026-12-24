@@ -45,6 +45,8 @@ async function seed() {
     { code: "complaints.resolve", module: "complaints", description: "Work on complaints: change status, resolve, close and reopen, add comments" },
     { code: "notices.view", module: "notices", description: "View society notices, including drafts" },
     { code: "notices.manage", module: "notices", description: "Create, edit, publish and archive society notices" },
+    { code: "meetings.view", module: "meetings", description: "View all society meetings, agendas and minutes" },
+    { code: "meetings.manage", module: "meetings", description: "Schedule, change and cancel meetings, choose who is reminded, write agendas and minutes" },
     { code: "reports.export", module: "reports", description: "Export audit and statutory reports" },
     { code: "bank.reconcile", module: "bank", description: "Import bank statements, match transactions and prepare bank reconciliations" },
     { code: "bank.reconcile_approve", module: "bank", description: "Approve and reopen bank reconciliations" },

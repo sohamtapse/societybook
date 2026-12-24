@@ -19,6 +19,7 @@ One platform hosts many societies; each society's data is isolated from every ot
 - **Expenses:** vendor bills and vendor payments.
 - **Reports:** cash and bank books, ledger, trial balance, balance sheet, income & expenditure, receivables, payables, fund statement. Each exports as PDF, Excel or CSV.
 - **Complaints, notices and in-app notifications.**
+- **Society meetings:** single or repeating, with in-app reminders, agendas and minutes.
 - **Resident portal:** one login per flat, for dues, payments, receipts, notices and complaints (raised for staff only or for everyone).
 
 ## Stack
@@ -66,7 +67,7 @@ There is no default password.
 | `npm run dev` / `npm run build` / `npm start` | Develop / build / serve |
 | `npm run lint` | ESLint |
 | `npx tsc --noEmit -p .` | Type check |
-| `npm run db:m8` (and `db:accounting-safeguards`, `db:collections`, `db:expenses`, `db:reporting`, `db:audit`) | Apply a milestone's SQL (idempotent) |
+| `npm run db:m8` (and `db:accounting-safeguards`, `db:collections`, `db:expenses`, `db:reporting`, `db:audit`, `db:meetings`) | Apply a milestone's SQL (idempotent) |
 | `npx tsx scripts/check-schema-drift.ts` | Drizzle schema vs. live database |
 | `npm run check:integrity` | Read-only ledger and tenant-isolation checks (exit 1 on any problem) |
 | `npm run maintenance` | Daily purge of old operational data |

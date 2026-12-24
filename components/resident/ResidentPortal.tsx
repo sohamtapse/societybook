@@ -36,6 +36,8 @@ import {
 import type { PayAhead } from "@/components/collections/PayAheadChoices";
 import { PaySheet } from "./PaySheet";
 import { NotificationBell, type NotificationItem } from "@/components/notifications/NotificationBell";
+import { MeetingBanner } from "@/components/meetings/MeetingBanner";
+import { ResidentMeetings } from "./ResidentMeetings";
 import { ResidentNotices } from "./ResidentNotices";
 import { ResidentComplaints, type ResidentComplaintList } from "./ResidentComplaints";
 
@@ -67,6 +69,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
   const [signingOut, setSigningOut] = useState(false);
   const [view, setView] = useState<"home" | "notices" | "complaints">("home");
   const [noticeId, setNoticeId] = useState<string | null>(null);
+  const [meetingId, setMeetingId] = useState<string | null>(null);
   const [complaintId, setComplaintId] = useState<string | null>(null);
   // Complaints of the flat and those shared by other flats. The society may turn this off (NOT_ENABLED): then the tab is hidden.
   const [complaints, setComplaints] = useState<{
@@ -94,6 +97,8 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
     if (n.entityType === "notice" && n.entityId) {
       setView("notices");
       setNoticeId(n.entityId);
+    } else if (n.entityType === "meeting" && n.entityId) {
+      openMeeting(n.entityId);
     } else if (n.entityType === "complaint" && n.entityId && complaints.enabled !== false) {
       setView("complaints");
       setComplaintId(n.entityId);
@@ -102,6 +107,11 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
       setView("home");
       dues.reload();
     }
+  }
+
+  function openMeeting(id: string) {
+    setView("notices");
+    setMeetingId(id);
   }
 
   async function logout() {
@@ -159,6 +169,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
       </header>
 
       <main className="max-w-2xl mx-auto px-4 py-5 space-y-5">
+        <MeetingBanner base="/api/resident/meetings" loginPath={LOGIN} onOpen={openMeeting} />
         <nav aria-label="Portal sections" className="grid grid-flow-col auto-cols-fr gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900">
           {(
             [
@@ -188,6 +199,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
           })}
         </nav>
 
+        {view === "notices" && <ResidentMeetings loginPath={LOGIN} openId={meetingId} onOpen={setMeetingId} />}
         {view === "notices" && <ResidentNotices loginPath={LOGIN} openId={noticeId} onOpen={setNoticeId} />}
         {view === "complaints" && complaints.enabled !== false && (
           <ResidentComplaints list={complaints} loginPath={LOGIN} openId={complaintId} onOpen={setComplaintId} onChanged={() => setComplaintsNonce((x) => x + 1)} />
