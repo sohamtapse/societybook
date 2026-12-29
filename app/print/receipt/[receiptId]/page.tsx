@@ -145,7 +145,7 @@ export default async function ReceiptPrintPage({
           <thead>
             <tr className="bg-zinc-100">
               <th className="border border-zinc-400 px-2 py-1 text-left font-semibold">Particulars</th>
-              <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-28">Interest</th>
+              <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-28">Interest / penalty</th>
               <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-28">Principal</th>
               <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-32">Amount</th>
             </tr>
@@ -155,7 +155,7 @@ export default async function ReceiptPrintPage({
               <tr key={i}>
                 <td className="border border-zinc-400 px-2 py-1 align-top">
                   <div>{a.label}</div>
-                  {a.bill && (a.bill.items.length > 0 || a.bill.interest !== "0.00") && (
+                  {a.bill && (a.bill.items.length > 0 || a.bill.interest !== "0.00" || a.bill.penalty !== "0.00") && (
                     <table className="w-full mt-1 mb-0.5 text-xs text-zinc-700">
                       <tbody>
                         {a.bill.items.map((it, j) => (
@@ -168,6 +168,12 @@ export default async function ReceiptPrintPage({
                           <tr>
                             <td className="py-0.5 pl-3">Interest on arrears</td>
                             <td className="py-0.5 text-right font-mono whitespace-nowrap">{inr(a.bill.interest)}</td>
+                          </tr>
+                        )}
+                        {a.bill.penalty !== "0.00" && (
+                          <tr>
+                            <td className="py-0.5 pl-3">Late penalty</td>
+                            <td className="py-0.5 text-right font-mono whitespace-nowrap">{inr(a.bill.penalty)}</td>
                           </tr>
                         )}
                         {a.amount !== a.bill.total && (

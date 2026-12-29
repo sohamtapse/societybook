@@ -29,6 +29,7 @@ import {
   fmtDate,
   inr,
   useLoad,
+  type BillPenalty,
   type Demand,
   type MethodView,
   type PaymentRow,
@@ -273,7 +274,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
                     <div className="font-mono">{inr(s.maintenanceDue)}</div>
                   </div>
                   <div>
-                    <div className="text-zinc-400">Interest</div>
+                    <div className="text-zinc-400">Interest / penalty</div>
                     <div className="font-mono">{inr(s.interestDue)}</div>
                   </div>
                   <div>
@@ -343,6 +344,9 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-sm font-mono font-semibold">{inr(b.payState === "partially_paid" ? b.balance : b.totalAmount)}</div>
+                        {b.penaltyAmount !== "0.00" && b.payState !== "cancelled" && (
+                          <div className="text-[10px] text-amber-700 dark:text-amber-400">incl. {inr(b.penaltyAmount)} late penalty</div>
+                        )}
                         <div className="mt-0.5">
                           <PayStateBadge state={b.payState} overdue={b.overdue} />
                         </div>
@@ -428,6 +432,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
 
 interface BillDetail {
   demand: Demand;
+  penalties: BillPenalty[];
   items: Array<{ id: string; description: string; amount: string }>;
   allocations: Array<{ id: string; amount: string; type: string; reversedAt: string | null; paymentDate: string; paymentMode: keyof typeof MODE_LABEL }>;
 }
@@ -469,6 +474,15 @@ function BillModal({ demandId, onClose }: { demandId: string; onClose: () => voi
                 <span className="font-mono">{inr(data.demand.interestAmount)}</span>
               </div>
             )}
+            {data.penalties.map((p) => (
+              <div key={p.id} className="flex justify-between gap-3 px-3 py-2 text-xs">
+                <span>
+                  <span className={p.waivedAt ? "line-through opacity-60" : ""}>Late penalty, {p.monthLabel}</span>
+                  {p.waivedAt && <span className="block text-[11px] text-emerald-700 dark:text-emerald-400">Removed: {p.waiveReason}</span>}
+                </span>
+                <span className={`font-mono ${p.waivedAt ? "line-through opacity-60" : ""}`}>{inr(p.amount)}</span>
+              </div>
+            ))}
             <div className="flex justify-between px-3 py-2 text-xs font-bold">
               <span>Total</span>
               <span className="font-mono">{inr(data.demand.totalAmount)}</span>

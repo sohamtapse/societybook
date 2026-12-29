@@ -35,6 +35,8 @@ import type { CalculationMethod } from "./head-amount";
 import { loadChargeContext, monthlyLines, type LineMethod } from "./flat-charge";
 import { loadOverdueBases, type OverdueBase } from "./late-interest";
 import { getBillingCycle, lockBillingRuns } from "./billing-frequency";
+import { getPenaltyTerms, lastPenaltyDate, listPenalties, planPenalties, postPenaltiesInTx, type PlannedPenalty } from "./late-penalty";
+import { termsKey, type PenaltyTerms } from "./penalty-terms";
 import { FREQUENCY_LABEL, monthIndex, periodLabel, periodStart, periodStartMonths } from "./period";
 
 // =============================================================================================
@@ -252,6 +254,10 @@ export interface GenerateInput {
   chargeInterest?: boolean;
   /** Overrides the society's configured annual rate for this run. */
   interestRateAnnual?: string | number;
+  /** Adds the society's late penalty to earlier unpaid bills of the flats billed (it replaces interest). */
+  chargePenalty?: boolean;
+  /** The terms the user was shown (termsKey); refused if they have changed since. */
+  penaltyKey?: string;
   applyAdvances?: boolean;
   notes?: string | null;
   idempotencyKey: string;
@@ -295,6 +301,10 @@ export interface PlannedBill {
   /** Months of interest charged on this bill (monthly billing: at most 1). */
   interestMonths: number;
   total: string;
+  /** Late penalties this run adds to the flat's earlier bills (not part of `total`). */
+  penalties: PlannedPenalty[];
+  /** The flat has a payment waiting for approval: approve it first, or it may be charged for being late. */
+  paymentPending: boolean;
   /** Live bills this flat already has in the period (numbers), e.g. its regular bill. */
   existingBills: string[];
 }
@@ -309,9 +319,13 @@ export interface BillingPlan {
   billDate: string;
   dueDate: string;
   interestRateAnnual: string;
+  /** Late penalty terms used, or null when none is charged. */
+  penalty: PenaltyTerms | null;
+  penaltyKey: string;
   bills: PlannedBill[];
   skipped: Array<{ flatId: string; flatLabel: string; reason: string }>;
-  totals: { flats: number; principal: string; interest: string; total: string };
+  /** `total` is the new bills; `penalty` is added to earlier bills. */
+  totals: { flats: number; principal: string; interest: string; total: string; penalty: string };
 }
 
 const CHUNK = 150; // flats per journal entry (journal entries are capped at 500 lines)
@@ -330,7 +344,7 @@ function validateGenerateDates(i: Pick<GenerateInput, "billingYear" | "billingMo
 }
 
 /** Checks the extra-bill rules; returns the bill type and the trimmed reason. */
-function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "headIds" | "chargeInterest">) {
+function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "headIds" | "chargeInterest" | "chargePenalty">) {
   const billType: BillType = input.billType ?? "regular";
   if (billType !== "regular" && billType !== "supplementary") {
     throw new AccountingError("billType must be regular or supplementary", "INVALID_BILL_TYPE", 400);
@@ -345,6 +359,9 @@ function validateBillType(input: Pick<GenerateInput, "billType" | "reason" | "he
   }
   if (input.chargeInterest) {
     throw new AccountingError("Interest is charged on regular monthly bills only, not on extra bills", "NO_INTEREST_ON_EXTRA", 400);
+  }
+  if (input.chargePenalty) {
+    throw new AccountingError("The late penalty is added with regular bills only, not with extra bills", "NO_PENALTY_ON_EXTRA", 400);
   }
   return { billType, reason };
 }
@@ -437,6 +454,20 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
   const existingByFlat = new Map<string, string[]>();
   for (const a of already) existingByFlat.set(a.flatId, [...(existingByFlat.get(a.flatId) ?? []), a.number]);
 
+  const terms = input.chargeInterest || input.chargePenalty ? await getPenaltyTerms(conn, societyId) : null;
+  const penaltyOn = !!terms && terms.type !== "none";
+  if (input.chargeInterest && penaltyOn) {
+    throw new AccountingError(
+      "This society charges a late penalty, which replaces late interest. Reload the page and preview the bills again",
+      "PENALTY_REPLACES_INTEREST",
+      409
+    );
+  }
+  const penalty = input.chargePenalty && penaltyOn ? terms : null;
+  if (input.chargePenalty && (!penalty || (input.penaltyKey !== undefined && input.penaltyKey !== termsKey(penalty)))) {
+    throw new AccountingError("The late penalty settings have changed. Reload the page and preview the bills again", "PENALTY_CHANGED", 409);
+  }
+
   let rate = ZERO;
   if (input.chargeInterest) {
     if (input.interestRateAnnual !== undefined && input.interestRateAnnual !== null && input.interestRateAnnual !== "") {
@@ -452,14 +483,28 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     if (rate.isNegative() || rate.gt(100)) throw new AccountingError("Interest rate must be 0–100% p.a.", "INVALID_RATE", 400);
   }
 
-  const overdueByFlat = rate.gt(0)
+  const overdueByFlat = rate.gt(0) || penalty
     ? await loadOverdueBases(conn, societyId, input.billDate, periodMonths)
     : new Map<string, OverdueBase>();
+  const penaltyByFlat = penalty
+    ? await planPenalties(conn, societyId, { month: monthIndex(input.billingYear, input.billingMonth), billDate: input.billDate }, penalty)
+    : new Map<string, PlannedPenalty[]>();
+  const pending = new Set(
+    penalty
+      ? (
+          await conn
+            .select({ flatId: payments.flatId })
+            .from(payments)
+            .where(and(eq(payments.societyId, societyId), eq(payments.status, "pending_verification")))
+        ).map((p) => p.flatId)
+      : []
+  );
 
   const bills: PlannedBill[] = [];
   const skipped: BillingPlan["skipped"] = [];
   let tp = ZERO;
   let ti = ZERO;
+  let tl = ZERO;
   for (const f of flats) {
     const existing = billType === "regular" ? regularBilled.get(f.id) : undefined;
     if (existing) {
@@ -495,6 +540,8 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     const interest = base?.principalMonths.gt(0)
       ? base.principalMonths.times(rate).dividedBy(1200).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       : ZERO;
+    const penalties = penaltyByFlat.get(f.id) ?? [];
+    tl = penalties.reduce((s, p) => s.plus(money(p.amount)), tl);
     tp = tp.plus(principal);
     ti = ti.plus(interest);
     bills.push({
@@ -506,8 +553,10 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
       principal: fmt(principal),
       overduePrincipal: fmt(overdue.gt(0) ? overdue : ZERO),
       interest: fmt(interest),
-      interestMonths: base?.months ?? 0,
+      interestMonths: rate.gt(0) ? (base?.months ?? 0) : 0,
       total: fmt(principal.plus(interest)),
+      penalties,
+      paymentPending: pending.has(f.id),
       existingBills: (existingByFlat.get(f.id) ?? []).sort(),
     });
   }
@@ -521,9 +570,11 @@ export async function planBilling(conn: DbOrTx, input: Omit<GenerateInput, "idem
     billDate: input.billDate,
     dueDate: input.dueDate,
     interestRateAnnual: fmt(rate),
+    penalty,
+    penaltyKey: termsKey(penalty),
     bills,
     skipped,
-    totals: { flats: bills.length, principal: fmt(tp), interest: fmt(ti), total: fmt(tp.plus(ti)) },
+    totals: { flats: bills.length, principal: fmt(tp), interest: fmt(ti), total: fmt(tp.plus(ti)), penalty: fmt(tl) },
   };
 }
 
@@ -578,6 +629,7 @@ export async function generateBills(input: GenerateInput) {
         interestRateAnnual: plan.interestRateAnnual,
         demandCount: plan.bills.length,
         totalAmount: plan.totals.total,
+        latePenaltyAmount: plan.totals.penalty,
         idempotencyKey: key,
         runType: billType,
         notes: (billType === "supplementary" ? reason : input.notes?.trim().slice(0, 1000)) || null,
@@ -681,6 +733,19 @@ export async function generateBills(input: GenerateInput) {
       if (itemRows.length) await tx.insert(maintenanceDemandItems).values(itemRows);
     }
 
+    if (plan.penalty) {
+      await postPenaltiesInTx(tx, {
+        societyId,
+        userId: input.userId,
+        runId: run.id,
+        billDate: input.billDate,
+        label: plan.periodLabel,
+        terms: plan.penalty,
+        acc,
+        flats: plan.bills.filter((b) => b.penalties.length),
+      });
+    }
+
     // Members who paid the year before it began get their full-year discount with its first bill.
     let yearDiscounts = { flats: 0, total: "0.00" };
     if (billType === "regular") {
@@ -746,6 +811,7 @@ interface DemandRow {
   due_date: string;
   principal_amount: string;
   interest_amount: string;
+  penalty_amount: string;
   total_amount: string;
   status: string;
   billing_run_id: string | null;
@@ -774,7 +840,9 @@ function decorate(r: DemandRow, labels: Map<string, string>, today: string) {
     billDate: r.bill_date,
     dueDate: r.due_date,
     principalAmount: r.principal_amount,
-    interestAmount: r.interest_amount,
+    /** Interest charged on the bill itself; late penalties added since are separate. */
+    interestAmount: fmt(money(r.interest_amount).minus(money(r.penalty_amount))),
+    penaltyAmount: r.penalty_amount,
     totalAmount: r.total_amount,
     paidAmount: fmt(paid),
     balance: fmt(balance),
@@ -815,7 +883,7 @@ export async function listDemands(params: {
   const res = await db.execute(sql`
     SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year, d.period_months,
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
-           d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
+           d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount, d.penalty_amount::text AS penalty_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,
            d.demand_type, d.extra_reason,
            COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0)::text AS paid
@@ -842,7 +910,7 @@ export async function listDemands(params: {
 export async function getDemandDetail(societyId: string, demandId: string, flatId?: string) {
   const [d] = (await listDemandsById(societyId, demandId)).filter((x) => !flatId || x.flatId === flatId);
   if (!d) throw new AccountingError("Demand not found", "NOT_FOUND", 404);
-  const [items, allocs] = await Promise.all([
+  const [items, allocs, penalties] = await Promise.all([
     db
       .select({
         id: maintenanceDemandItems.id,
@@ -873,15 +941,16 @@ export async function getDemandDetail(societyId: string, demandId: string, flatI
       .innerJoin(payments, and(eq(payments.societyId, paymentAllocations.societyId), eq(payments.id, paymentAllocations.paymentId)))
       .where(and(eq(paymentAllocations.societyId, societyId), eq(paymentAllocations.demandId, demandId)))
       .orderBy(asc(paymentAllocations.createdAt)),
+    listPenalties(societyId, demandId),
   ]);
-  return { demand: d, items, allocations: allocs };
+  return { demand: d, items, allocations: allocs, penalties };
 }
 
 async function listDemandsById(societyId: string, demandId: string) {
   const res = await db.execute(sql`
     SELECT d.id, d.flat_id, d.demand_number, d.billing_month, d.billing_year, d.period_months,
            d.bill_date::text AS bill_date, d.due_date::text AS due_date,
-           d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount,
+           d.principal_amount::text AS principal_amount, d.interest_amount::text AS interest_amount, d.penalty_amount::text AS penalty_amount,
            d.total_amount::text AS total_amount, d.status, d.billing_run_id, d.journal_entry_id, d.cancel_reason,
            d.demand_type, d.extra_reason,
            COALESCE(SUM(a.allocated_amount) FILTER (WHERE a.reversed_at IS NULL), 0)::text AS paid
@@ -939,6 +1008,10 @@ export async function cancelDemand(input: {
     const date = input.cancelDate ?? todayIst();
     if (!isValidIsoDate(date)) throw new AccountingError("cancelDate must be YYYY-MM-DD", "INVALID_DATE", 400);
     if (date < d.billDate) throw new AccountingError("Cancellation date cannot be before the bill date", "INVALID_DATE", 400);
+    const lastPenalty = await lastPenaltyDate(tx, societyId, d.id);
+    if (lastPenalty && date < lastPenalty) {
+      throw new AccountingError(`Cancellation date cannot be before the bill's last late penalty (${lastPenalty})`, "INVALID_DATE", 400);
+    }
 
     const acc = await getSystemAccounts(tx, societyId);
     const items = await tx

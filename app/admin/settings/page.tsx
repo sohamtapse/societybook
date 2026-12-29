@@ -75,6 +75,10 @@ export default async function AdminSettingsPage() {
       residentComplaintsVisible: settings.residentComplaintsVisible,
       expenseMakerChecker: settings.expenseMakerChecker,
       billingFrequencyMonths: settings.billingFrequencyMonths,
+      latePenaltyType: settings.latePenaltyType as "none" | "fixed" | "percent",
+      latePenaltyValue: settings.latePenaltyValue,
+      latePenaltyMax: settings.latePenaltyMax,
+      latePenaltyFrom: settings.latePenaltyFrom,
     },
   };
 

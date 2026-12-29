@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BadgePercent, CalendarHeart, FileStack, Home, Layers, LayoutGrid, Sparkles } from "lucide-react";
 import { OverviewPanel } from "./OverviewPanel";
 import { BillsPanel } from "./BillsPanel";
+import type { PenaltyTerms } from "@/lib/services/collections/penalty-terms";
 import { GeneratePanel } from "./GeneratePanel";
 import { HeadsPanel } from "./HeadsPanel";
 import { UnitTypesPanel } from "./UnitTypesPanel";
@@ -65,6 +66,7 @@ export function MaintenanceClient({
   headAccounts,
   funds,
   defaultInterestRate,
+  latePenalty,
   billingFrequency,
   fyStartMonth,
   accountingReady,
@@ -74,6 +76,7 @@ export function MaintenanceClient({
   headAccounts: HeadAccountOpt[];
   funds: FundOpt[];
   defaultInterestRate: string;
+  latePenalty: PenaltyTerms;
   /** Months each regular bill covers. */
   billingFrequency: number;
   fyStartMonth: number;
@@ -149,7 +152,7 @@ export function MaintenanceClient({
 
           {active === "overview" && <OverviewPanel {...props} />}
           {active === "bills" && <BillsPanel key={JSON.stringify(billsFilter)} {...props} initialFilter={billsFilter} />}
-          {active === "generate" && <GeneratePanel {...props} defaultInterestRate={defaultInterestRate} billingFrequency={billingFrequency} fyStartMonth={fyStartMonth} />}
+          {active === "generate" && <GeneratePanel {...props} defaultInterestRate={defaultInterestRate} latePenalty={latePenalty} billingFrequency={billingFrequency} fyStartMonth={fyStartMonth} />}
           {active === "heads" && <HeadsPanel {...props} headAccounts={headAccounts} funds={funds} />}
           {active === "unit-types" && <UnitTypesPanel {...props} />}
           {active === "special-amounts" && <SpecialAmountsPanel {...props} />}

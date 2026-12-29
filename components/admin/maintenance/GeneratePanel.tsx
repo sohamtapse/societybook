@@ -28,6 +28,7 @@ import {
   periodStartMonths,
   toFrequency,
 } from "@/lib/services/collections/period";
+import { termsKey, type PenaltyTerms } from "@/lib/services/collections/penalty-terms";
 import type { MaintPanelProps } from "./MaintenanceClient";
 
 interface Head {
@@ -47,6 +48,7 @@ interface Plan {
   billDate: string;
   dueDate: string;
   interestRateAnnual: string;
+  penalty: PenaltyTerms | null;
   bills: Array<{
     flatId: string;
     flatLabel: string;
@@ -57,10 +59,13 @@ interface Plan {
     interest: string;
     interestMonths: number;
     total: string;
+    /** Late penalties added to the flat's earlier bills. */
+    penalties: Array<{ demandId: string; demandNumber: string; periodLabel: string; amount: string; months: Array<{ label: string }> }>;
+    paymentPending: boolean;
     existingBills: string[];
   }>;
   skipped: Array<{ flatId: string; flatLabel: string; reason: string }>;
-  totals: { flats: number; principal: string; interest: string; total: string };
+  totals: { flats: number; principal: string; interest: string; total: string; penalty: string };
 }
 interface Run {
   id: string;
@@ -71,6 +76,7 @@ interface Run {
   dueDate: string;
   demandCount: number;
   totalAmount: string;
+  latePenaltyAmount: string;
   interestRateAnnual: string;
   runType: BillType;
   notes: string | null;
@@ -94,9 +100,10 @@ export function GeneratePanel({
   flats,
   goTo,
   defaultInterestRate,
+  latePenalty,
   billingFrequency,
   fyStartMonth,
-}: MaintPanelProps & { defaultInterestRate: string; billingFrequency: number; fyStartMonth: number }) {
+}: MaintPanelProps & { defaultInterestRate: string; latePenalty: PenaltyTerms; billingFrequency: number; fyStartMonth: number }) {
   const toast = useToast();
   const askConfirm = useConfirm();
   const today = todayIndia();
@@ -117,7 +124,10 @@ export function GeneratePanel({
   const [allFlats, setAllFlats] = useState(true);
   const [flatIds, setFlatIds] = useState<string[]>([]);
   const [flatQuery, setFlatQuery] = useState("");
-  const [chargeInterest, setChargeInterest] = useState(Number(defaultInterestRate) > 0);
+  // The society's late penalty replaces late interest.
+  const penaltyOn = latePenalty.type !== "none";
+  const [chargePenalty, setChargePenalty] = useState(true);
+  const [chargeInterest, setChargeInterest] = useState(!penaltyOn && Number(defaultInterestRate) > 0);
   const [rate, setRate] = useState(defaultInterestRate);
   const [applyAdvances, setApplyAdvances] = useState(true);
   const [notes, setNotes] = useState("");
@@ -140,7 +150,7 @@ export function GeneratePanel({
   );
   const setHeadIds = (fn: (ids: string[]) => string[]) => setHeadSel(fn(headIds));
 
-  const inputsSig = JSON.stringify({ billType, reason, year, month, billDate, dueDate, headIds, allFlats, flatIds, chargeInterest, rate, applyAdvances, notes });
+  const inputsSig = JSON.stringify({ billType, reason, year, month, billDate, dueDate, headIds, allFlats, flatIds, chargeInterest, chargePenalty, rate, applyAdvances, notes });
   // Any change to the inputs invalidates the preview.
   const plan = preview && preview.sig === inputsSig ? preview.plan : null;
   const filteredFlats = useMemo(() => {
@@ -175,6 +185,7 @@ export function GeneratePanel({
       ...(allFlats ? {} : { flatIds }),
       chargeInterest,
       ...(chargeInterest && rate.trim() !== "" ? { interestRateAnnual: rate.trim() } : {}),
+      ...(penaltyOn && chargePenalty ? { chargePenalty: true, penaltyKey: termsKey(latePenalty) } : {}),
       applyAdvances,
       ...(notes.trim() ? { notes: notes.trim() } : {}),
     };
@@ -235,6 +246,11 @@ export function GeneratePanel({
             Total <strong>{inr(plan.totals.total)}</strong> will be posted to the ledger. Bills cannot be edited afterwards — a
             wrong bill has to be cancelled (with a correction entry) and generated again.
           </span>
+          {plan.totals.penalty !== "0.00" && (
+            <span className="block">
+              Late penalties of <strong>{inr(plan.totals.penalty)}</strong> will also be added to earlier unpaid bills.
+            </span>
+          )}
           {plan.billType === "supplementary" && alreadyBilled > 0 && (
             <span className="block">
               <strong>{alreadyBilled}</strong> of these flat{alreadyBilled === 1 ? " already has a bill" : "s already have bills"} for{" "}
@@ -295,6 +311,7 @@ export function GeneratePanel({
                   {result.yearDiscounts.flats} flat(s) had already paid the full year and got their discount, {inr(result.yearDiscounts.total)} in all.
                 </div>
               )}
+              {result.run.latePenaltyAmount !== "0.00" && <div>Late penalties of {inr(result.run.latePenaltyAmount)} were added to earlier unpaid bills.</div>}
               {result.advancesApplied !== "0.00" && <div>Advances of {inr(result.advancesApplied)} were used against these bills.</div>}
               {result.skipped.length > 0 && <div>{result.skipped.length} flat(s) were skipped (see the preview reasons).</div>}
             </div>
@@ -454,7 +471,20 @@ export function GeneratePanel({
 
         <div className="grid sm:grid-cols-2 gap-4">
           <div className="space-y-2">
-            {!extra && (
+            {!extra && penaltyOn && (
+              <div>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input type="checkbox" checked={chargePenalty} onChange={(e) => setChargePenalty(e.target.checked)} />
+                  Add the late penalty to unpaid bills (
+                  {latePenalty.type === "fixed" ? inr(latePenalty.value) : `${Number(latePenalty.value)}%`} for each late month)
+                </label>
+                <p className="text-[11px] text-zinc-500 mt-1 ml-5">
+                  Only bills past their due date, for months from {fmtDate(latePenalty.from!)}. If you leave it out now, these months are not
+                  charged later.
+                </p>
+              </div>
+            )}
+            {!extra && !penaltyOn && (
               <label className="flex items-center gap-2 text-xs cursor-pointer">
                 <input type="checkbox" checked={chargeInterest} onChange={(e) => setChargeInterest(e.target.checked)} />
                 Charge interest on overdue dues
@@ -511,10 +541,30 @@ export function GeneratePanel({
             <div className="text-right">
               <div className="text-lg font-bold font-mono">{inr(plan.totals.total)}</div>
               <div className="text-[11px] text-zinc-500">
-                {plan.totals.flats} bills · interest {inr(plan.totals.interest)}
+                {plan.totals.flats} bills{!plan.penalty && ` · interest ${inr(plan.totals.interest)}`}
+              </div>
+              {plan.penalty && (
+                <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                  + {inr(plan.totals.penalty)} late penalty on earlier bills
+                </div>
+              )}
+              <div>
               </div>
             </div>
           </div>
+
+          {plan.penalty && plan.billDate < plan.penalty.from! && (
+            <p className="p-3 rounded-lg text-xs bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+              No late penalty on this run: the bill date is before {fmtDate(plan.penalty.from!)}, the day the penalty was turned on.
+            </p>
+          )}
+          {plan.bills.some((b) => b.paymentPending && b.penalties.length > 0) && (
+            <p role="alert" className="p-3 rounded-lg text-xs bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+              <strong>Payments waiting for approval:</strong>{" "}
+              {plan.bills.filter((b) => b.paymentPending && b.penalties.length > 0).map((b) => b.flatLabel).join(", ")}. Approve or reject them in
+              Payments &amp; Receipts first, or these flats get a penalty although they may have paid.
+            </p>
+          )}
 
           {plan.skipped.length > 0 && (
             <div className="p-3 rounded-lg text-xs bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
@@ -547,7 +597,7 @@ export function GeneratePanel({
                     <th className={thCls}>Charges</th>
                     {plan.billType === "supplementary" && <th className={thCls}>Already billed this month</th>}
                     <th className={`${thCls} text-right`}>Overdue</th>
-                    <th className={`${thCls} text-right`}>Interest</th>
+                    <th className={`${thCls} text-right`}>{plan.penalty ? "Late penalty on earlier bills" : "Interest"}</th>
                     <th className={`${thCls} text-right`}>Bill total</th>
                   </tr>
                 </thead>
@@ -565,10 +615,26 @@ export function GeneratePanel({
                         </td>
                       )}
                       <td className={`${tdCls} ${numCls}`}>{b.overduePrincipal === "0.00" ? "—" : inr(b.overduePrincipal)}</td>
-                      <td className={`${tdCls} ${numCls}`}>
-                        {b.interest === "0.00" ? "—" : inr(b.interest)}
-                        {b.interestMonths > 1 && <span className="block text-[10px] text-zinc-400">{b.interestMonths} months</span>}
-                      </td>
+                      {plan.penalty ? (
+                        <td className={`${tdCls} ${numCls}`}>
+                          {b.penalties.length === 0
+                            ? "—"
+                            : b.penalties.map((p) => (
+                                <span key={p.demandId} className="block whitespace-nowrap" title={`${p.demandNumber}: ${p.months.map((m) => m.label).join(", ")}`}>
+                                  <span className="text-[10px] text-zinc-500">
+                                    {p.periodLabel}
+                                    {p.months.length > 1 && ` (${p.months.length} months)`}
+                                  </span>{" "}
+                                  +{inr(p.amount)}
+                                </span>
+                              ))}
+                        </td>
+                      ) : (
+                        <td className={`${tdCls} ${numCls}`}>
+                          {b.interest === "0.00" ? "—" : inr(b.interest)}
+                          {b.interestMonths > 1 && <span className="block text-[10px] text-zinc-400">{b.interestMonths} months</span>}
+                        </td>
+                      )}
                       <td className={`${tdCls} ${numCls} font-semibold`}>{inr(b.total)}</td>
                     </tr>
                   ))}
@@ -614,7 +680,10 @@ export function GeneratePanel({
                   <td className={tdCls}>{fmtDate(r.billDate)}</td>
                   <td className={tdCls}>{fmtDate(r.dueDate)}</td>
                   <td className={`${tdCls} ${numCls}`}>{r.demandCount}</td>
-                  <td className={`${tdCls} ${numCls}`}>{inr(r.totalAmount)}</td>
+                  <td className={`${tdCls} ${numCls}`}>
+                    {inr(r.totalAmount)}
+                    {r.latePenaltyAmount !== "0.00" && <span className="block text-[10px] text-zinc-500">+ {inr(r.latePenaltyAmount)} late penalty</span>}
+                  </td>
                   <td className={`${tdCls} text-right`}>
                     <button className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer" onClick={() => goTo("bills", { runId: r.id })}>
                       Bills →

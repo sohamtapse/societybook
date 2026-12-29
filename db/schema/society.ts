@@ -44,9 +44,23 @@ export const societySettings = pgTable(
     residentComplaintsVisible: boolean("resident_complaints_visible").notNull().default(true),
     /** Maker-checker for expenses: when on, the user who created a bill cannot approve it. */
     expenseMakerChecker: boolean("expense_maker_checker").notNull().default(false),
+    /** Late penalty per unpaid month: none | fixed (rupees) | percent (of the unpaid maintenance). */
+    latePenaltyType: varchar("late_penalty_type", { length: 16 }).notNull().default("none"),
+    latePenaltyValue: numeric("late_penalty_value", { precision: 14, scale: 2 }).notNull().default("0"),
+    /** Most a single bill can collect in penalties (null = no limit). */
+    latePenaltyMax: numeric("late_penalty_max", { precision: 14, scale: 2 }),
+    /** The day it was turned on: earlier months are never charged. */
+    latePenaltyFrom: date("late_penalty_from"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    check(
+      "society_settings_late_penalty_chk",
+      sql`${table.latePenaltyType} IN ('none','fixed','percent')
+        AND (${table.latePenaltyType} = 'none' OR (${table.latePenaltyValue} > 0 AND ${table.latePenaltyFrom} IS NOT NULL))
+        AND (${table.latePenaltyType} <> 'percent' OR ${table.latePenaltyValue} <= 100)
+        AND (${table.latePenaltyMax} IS NULL OR ${table.latePenaltyMax} > 0)`
+    ),
     uniqueIndex("society_settings_society_uq").on(table.societyId),
     check(
       "society_settings_interest_nonneg_chk",

@@ -233,7 +233,7 @@ export function PaymentDetailModal({
                   <tr>
                     <th className={thCls}>Due</th>
                     <th className={thCls}>How</th>
-                    <th className={`${thCls} text-right`}>Interest</th>
+                    <th className={`${thCls} text-right`}>Interest / penalty</th>
                     <th className={`${thCls} text-right`}>Principal</th>
                     <th className={`${thCls} text-right`}>Total</th>
                   </tr>

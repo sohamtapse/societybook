@@ -381,7 +381,9 @@ DROP TRIGGER IF EXISTS receipts_guard ON receipts;
 CREATE TRIGGER receipts_guard BEFORE UPDATE OR DELETE ON receipts
   FOR EACH ROW EXECUTE FUNCTION trg_receipts_guard();
 
--- demands: posted bills are never deleted and their amounts never change; only cancellation.
+-- demands: posted bills are never deleted and their amounts never change; only cancellation, and
+-- the late penalty: penalty_amount (part of interest_amount) always equals the bill's live rows in
+-- maintenance_late_penalties, whose trigger keeps it up to date.
 CREATE OR REPLACE FUNCTION trg_demands_guard() RETURNS trigger AS $$
 BEGIN
   IF current_setting('app.allow_ledger_purge', true) = 'on' THEN
@@ -391,9 +393,24 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'ACCOUNTING: maintenance demands cannot be deleted; cancel them instead';
   END IF;
+  IF NEW.penalty_amount IS DISTINCT FROM OLD.penalty_amount THEN
+    IF OLD.status <> 'posted' OR NEW.status <> 'posted' THEN
+      RAISE EXCEPTION 'ACCOUNTING: the late penalty of a cancelled bill cannot change';
+    END IF;
+    IF NEW.penalty_amount IS DISTINCT FROM (
+         SELECT COALESCE(SUM(p.amount), 0) FROM maintenance_late_penalties p
+         WHERE p.society_id = NEW.society_id AND p.demand_id = NEW.id AND p.waived_at IS NULL) THEN
+      RAISE EXCEPTION 'ACCOUNTING: a posted demand is immutable (its late penalty must match the penalty records)';
+    END IF;
+    IF NEW.interest_amount < (
+         SELECT COALESCE(SUM(a.interest_amount), 0) FROM payment_allocations a
+         WHERE a.society_id = NEW.society_id AND a.demand_id = NEW.id AND a.reversed_at IS NULL) THEN
+      RAISE EXCEPTION 'ACCOUNTING: a late penalty that is already paid cannot be removed';
+    END IF;
+  END IF;
   IF NEW.principal_amount IS DISTINCT FROM OLD.principal_amount
-     OR NEW.interest_amount IS DISTINCT FROM OLD.interest_amount
-     OR NEW.total_amount IS DISTINCT FROM OLD.total_amount
+     OR NEW.interest_amount - NEW.penalty_amount IS DISTINCT FROM OLD.interest_amount - OLD.penalty_amount
+     OR NEW.total_amount - NEW.penalty_amount IS DISTINCT FROM OLD.total_amount - OLD.penalty_amount
      OR NEW.flat_id IS DISTINCT FROM OLD.flat_id
      OR NEW.demand_number IS DISTINCT FROM OLD.demand_number
      OR NEW.bill_date IS DISTINCT FROM OLD.bill_date
@@ -697,3 +714,120 @@ CREATE CONSTRAINT TRIGGER maintenance_year_discounts_limits
   AFTER INSERT OR UPDATE ON maintenance_year_discounts
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION trg_year_discounts_limits();
+
+-- ============================================================================
+-- Late penalty: an amount (or a percentage of the unpaid maintenance) added to a regular bill for
+-- each month it stays unpaid past its due date. Off by default. While it is on it replaces late
+-- interest. It is charged only for dates on or after late_penalty_from (the day it was turned on).
+-- ============================================================================
+ALTER TABLE society_settings ADD COLUMN IF NOT EXISTS late_penalty_type varchar(16) NOT NULL DEFAULT 'none';
+ALTER TABLE society_settings ADD COLUMN IF NOT EXISTS late_penalty_value numeric(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE society_settings ADD COLUMN IF NOT EXISTS late_penalty_max numeric(14,2);
+ALTER TABLE society_settings ADD COLUMN IF NOT EXISTS late_penalty_from date;
+ALTER TABLE maintenance_billing_runs ADD COLUMN IF NOT EXISTS late_penalty_amount numeric(14,2) NOT NULL DEFAULT 0;
+ALTER TABLE maintenance_demands ADD COLUMN IF NOT EXISTS penalty_amount numeric(14,2) NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'society_settings_late_penalty_chk') THEN
+    ALTER TABLE society_settings ADD CONSTRAINT society_settings_late_penalty_chk CHECK (
+      late_penalty_type IN ('none','fixed','percent')
+      AND (late_penalty_type = 'none' OR (late_penalty_value > 0 AND late_penalty_from IS NOT NULL))
+      AND (late_penalty_type <> 'percent' OR late_penalty_value <= 100)
+      AND (late_penalty_max IS NULL OR late_penalty_max > 0));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'maintenance_demands_penalty_chk') THEN
+    ALTER TABLE maintenance_demands ADD CONSTRAINT maintenance_demands_penalty_chk
+      CHECK (penalty_amount >= 0 AND penalty_amount <= interest_amount);
+  END IF;
+END $$;
+
+-- One row per bill and late month. The terms are kept with it, so later changes never alter it.
+-- A removed (waived) month keeps its row and is never charged again.
+CREATE TABLE IF NOT EXISTS maintenance_late_penalties (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  society_id uuid NOT NULL REFERENCES societies(id) ON DELETE RESTRICT,
+  demand_id uuid NOT NULL,
+  flat_id uuid NOT NULL,
+  billing_run_id uuid NOT NULL,
+  charge_month integer NOT NULL,
+  charged_on date NOT NULL,
+  penalty_type varchar(16) NOT NULL,
+  value numeric(14,2) NOT NULL,
+  unpaid_amount numeric(14,2) NOT NULL,
+  amount numeric(14,2) NOT NULL,
+  journal_entry_id uuid NOT NULL,
+  created_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  waived_at timestamptz,
+  waived_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  waive_reason text,
+  waiver_journal_entry_id uuid,
+  CONSTRAINT maintenance_late_penalties_demand_fk FOREIGN KEY (society_id, demand_id)
+    REFERENCES maintenance_demands (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_late_penalties_flat_fk FOREIGN KEY (society_id, flat_id)
+    REFERENCES flats (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_late_penalties_run_fk FOREIGN KEY (society_id, billing_run_id)
+    REFERENCES maintenance_billing_runs (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_late_penalties_journal_fk FOREIGN KEY (society_id, journal_entry_id)
+    REFERENCES journal_entries (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_late_penalties_waiver_fk FOREIGN KEY (society_id, waiver_journal_entry_id)
+    REFERENCES journal_entries (society_id, id) ON DELETE RESTRICT,
+  CONSTRAINT maintenance_late_penalties_month_uq UNIQUE (society_id, demand_id, charge_month),
+  CONSTRAINT maintenance_late_penalties_type_chk CHECK (penalty_type IN ('fixed','percent')),
+  CONSTRAINT maintenance_late_penalties_amount_chk CHECK (amount > 0 AND value > 0 AND unpaid_amount > 0),
+  CONSTRAINT maintenance_late_penalties_waiver_chk CHECK (
+    (waived_at IS NULL AND waive_reason IS NULL AND waiver_journal_entry_id IS NULL)
+    OR (waived_at IS NOT NULL AND length(btrim(waive_reason)) >= 3 AND waiver_journal_entry_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS maintenance_late_penalties_flat_idx ON maintenance_late_penalties (society_id, flat_id);
+CREATE INDEX IF NOT EXISTS maintenance_late_penalties_run_idx ON maintenance_late_penalties (society_id, billing_run_id);
+
+CREATE OR REPLACE FUNCTION trg_late_penalties_guard() RETURNS trigger AS $$
+DECLARE d RECORD;
+BEGIN
+  IF current_setting('app.allow_ledger_purge', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'ACCOUNTING: a late penalty cannot be deleted; remove it with a reason instead';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    SELECT flat_id, status, demand_type, due_date INTO d FROM maintenance_demands
+      WHERE society_id = NEW.society_id AND id = NEW.demand_id;
+    IF d.flat_id IS DISTINCT FROM NEW.flat_id OR d.status <> 'posted' OR d.demand_type <> 'regular'
+       OR d.due_date >= NEW.charged_on OR NEW.waived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'ACCOUNTING: a late penalty needs a live regular bill of the same flat that is past its due date';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF OLD.waived_at IS NOT NULL
+     OR NEW.society_id IS DISTINCT FROM OLD.society_id OR NEW.demand_id IS DISTINCT FROM OLD.demand_id
+     OR NEW.flat_id IS DISTINCT FROM OLD.flat_id OR NEW.billing_run_id IS DISTINCT FROM OLD.billing_run_id
+     OR NEW.charge_month IS DISTINCT FROM OLD.charge_month OR NEW.charged_on IS DISTINCT FROM OLD.charged_on
+     OR NEW.penalty_type IS DISTINCT FROM OLD.penalty_type OR NEW.value IS DISTINCT FROM OLD.value
+     OR NEW.unpaid_amount IS DISTINCT FROM OLD.unpaid_amount OR NEW.amount IS DISTINCT FROM OLD.amount
+     OR NEW.journal_entry_id IS DISTINCT FROM OLD.journal_entry_id THEN
+    RAISE EXCEPTION 'ACCOUNTING: a late penalty is immutable (it can only be removed, once)';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS maintenance_late_penalties_guard ON maintenance_late_penalties;
+CREATE TRIGGER maintenance_late_penalties_guard BEFORE INSERT OR UPDATE OR DELETE ON maintenance_late_penalties
+  FOR EACH ROW EXECUTE FUNCTION trg_late_penalties_guard();
+
+-- Keeps the bill's own amounts in step with its live penalties.
+CREATE OR REPLACE FUNCTION trg_late_penalties_sync() RETURNS trigger AS $$
+BEGIN
+  IF current_setting('app.allow_ledger_purge', true) = 'on' THEN RETURN NULL; END IF;
+  UPDATE maintenance_demands d
+     SET penalty_amount = s.live,
+         interest_amount = d.interest_amount - d.penalty_amount + s.live,
+         total_amount = d.total_amount - d.penalty_amount + s.live
+    FROM (SELECT COALESCE(SUM(amount), 0) AS live FROM maintenance_late_penalties
+          WHERE society_id = NEW.society_id AND demand_id = NEW.demand_id AND waived_at IS NULL) s
+   WHERE d.society_id = NEW.society_id AND d.id = NEW.demand_id AND d.penalty_amount <> s.live;
+  RETURN NULL;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS maintenance_late_penalties_sync ON maintenance_late_penalties;
+CREATE TRIGGER maintenance_late_penalties_sync AFTER INSERT OR UPDATE ON maintenance_late_penalties
+  FOR EACH ROW EXECUTE FUNCTION trg_late_penalties_sync();

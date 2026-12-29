@@ -126,6 +126,19 @@ export async function runIntegrityChecks(societyId?: string): Promise<CheckResul
            OR (d.reversed_at IS NOT NULL AND je.status <> 'reversed')) ${only("d.society_id")}`,
     },
     {
+      name: "late_penalties",
+      description: "A bill's late penalty equals its live penalty records, of the same flat, each journalised",
+      query: sql`
+        SELECT d.society_id, d.id, d.demand_number, d.penalty_amount, COALESCE(sum(p.amount) FILTER (WHERE p.waived_at IS NULL), 0) AS recorded
+        FROM maintenance_demands d
+        LEFT JOIN maintenance_late_penalties p ON p.society_id = d.society_id AND p.demand_id = d.id
+        LEFT JOIN journal_entries je ON je.society_id = p.society_id AND je.id = p.journal_entry_id
+        WHERE true ${only("d.society_id")}
+        GROUP BY d.society_id, d.id
+        HAVING d.penalty_amount <> COALESCE(sum(p.amount) FILTER (WHERE p.waived_at IS NULL), 0)
+            OR bool_or(p.id IS NOT NULL AND (p.flat_id <> d.flat_id OR je.status <> 'posted'))`,
+    },
+    {
       name: "demand_over_collection",
       description: "A demand never collects more than its total",
       query: sql`

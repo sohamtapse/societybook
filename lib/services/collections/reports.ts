@@ -5,6 +5,7 @@ import {
   maintenanceDemandItems,
   maintenanceDemands,
   maintenanceHeads,
+  maintenanceLatePenalties,
   paymentAllocations,
   payments,
   receipts,
@@ -273,6 +274,7 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
         periodMonths: maintenanceDemands.periodMonths,
         billTotal: maintenanceDemands.totalAmount,
         billInterest: maintenanceDemands.interestAmount,
+        billPenalty: maintenanceDemands.penaltyAmount,
       })
       .from(paymentAllocations)
       .leftJoin(maintenanceDemands, and(eq(maintenanceDemands.societyId, paymentAllocations.societyId), eq(maintenanceDemands.id, paymentAllocations.demandId)))
@@ -291,6 +293,23 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
         .where(and(eq(maintenanceDemandItems.societyId, societyId), inArray(maintenanceDemandItems.demandId, demandIds)))
         .orderBy(asc(maintenanceHeads.displayOrder), asc(maintenanceDemandItems.description))
     : [];
+  // Penalties as they stood when the receipt was issued: a later one must not change an old receipt.
+  const issued = sql`(SELECT r.created_at FROM receipts r WHERE r.society_id = ${societyId} AND r.id = ${r.id})`;
+  const penaltyRows = demandIds.length
+    ? await db
+        .select({ demandId: maintenanceLatePenalties.demandId, amount: sql<string>`SUM(${maintenanceLatePenalties.amount})::text` })
+        .from(maintenanceLatePenalties)
+        .where(
+          and(
+            eq(maintenanceLatePenalties.societyId, societyId),
+            inArray(maintenanceLatePenalties.demandId, demandIds),
+            sql`${maintenanceLatePenalties.createdAt} <= ${issued}`,
+            sql`(${maintenanceLatePenalties.waivedAt} IS NULL OR ${maintenanceLatePenalties.waivedAt} > ${issued})`
+          )
+        )
+        .groupBy(maintenanceLatePenalties.demandId)
+    : [];
+  const penaltyThen = new Map(penaltyRows.map((p) => [p.demandId, money(p.amount)]));
   const itemsByDemand = new Map<string, Array<{ description: string; amount: string }>>();
   for (const it of itemRows) {
     const list = itemsByDemand.get(it.demandId) ?? [];
@@ -323,8 +342,9 @@ export async function getReceipt(societyId: string, receiptId: string, flatId?: 
       interest: a.interest,
       bill: a.demandId
         ? {
-            total: a.billTotal!,
-            interest: a.billInterest ?? "0.00",
+            total: fmt(money(a.billTotal!).minus(money(a.billPenalty!)).plus(penaltyThen.get(a.demandId) ?? ZERO)),
+            interest: fmt(money(a.billInterest!).minus(money(a.billPenalty!))),
+            penalty: fmt(penaltyThen.get(a.demandId) ?? ZERO),
             items: itemsByDemand.get(a.demandId) ?? [],
           }
         : null,

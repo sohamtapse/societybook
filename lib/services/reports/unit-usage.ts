@@ -8,7 +8,7 @@ import { COUNTED, excludeClosingFrom, m, q } from "./common";
  *
  * - Income: a billing journal credits each income ledger in one line for all the units of the run,
  *   so the split comes from the bill lines themselves (maintenance_demand_items, plus each bill's
- *   interest), counted on the date of the journal entry that moved them: + when billed, − when the
+ *   interest and late penalties), counted on the date of the journal entry that moved them: + when billed, − when the
  *   bill was cancelled, and the opposite again for an entry that reversed either. Whatever else is in
  *   a ledger (manual journals, receipts booked straight to income, ...) is left for the caller to
  *   show as "other".
@@ -56,11 +56,19 @@ export async function billedIncomeByUsage(societyId: string, from: string, to: s
       JOIN flats f ON f.society_id = d.society_id AND f.id = d.flat_id
       WHERE i.society_id = ${societyId} AND d.bill_date <= ${to}
       UNION ALL
-      SELECT d.journal_entry_id, d.cancellation_journal_entry_id, a.id, ${usage}, d.interest_amount
+      SELECT d.journal_entry_id, d.cancellation_journal_entry_id, a.id, ${usage}, d.interest_amount - d.penalty_amount
       FROM maintenance_demands d
       JOIN flats f ON f.society_id = d.society_id AND f.id = d.flat_id
       JOIN chart_of_accounts a ON a.society_id = d.society_id AND a.system_key = 'interest_income'
-      WHERE d.society_id = ${societyId} AND d.bill_date <= ${to} AND d.interest_amount <> 0
+      WHERE d.society_id = ${societyId} AND d.bill_date <= ${to} AND d.interest_amount <> d.penalty_amount
+      UNION ALL
+      -- late penalties: added by their own entry, taken back when removed or when the bill is cancelled
+      SELECT p.journal_entry_id, COALESCE(p.waiver_journal_entry_id, d.cancellation_journal_entry_id), a.id, ${usage}, p.amount
+      FROM maintenance_late_penalties p
+      JOIN maintenance_demands d ON d.society_id = p.society_id AND d.id = p.demand_id
+      JOIN flats f ON f.society_id = d.society_id AND f.id = d.flat_id
+      JOIN chart_of_accounts a ON a.society_id = d.society_id AND a.system_key = 'interest_income'
+      WHERE p.society_id = ${societyId} AND p.charged_on <= ${to}
     ),
     moves AS (
       SELECT account_id, usage, amount AS amt, bill_entry AS entry_id FROM lines WHERE bill_entry IS NOT NULL

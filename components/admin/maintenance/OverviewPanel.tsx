@@ -95,7 +95,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
           label="Total dues"
           value={inr(data.totals.net)}
           tone={pos(data.totals.net) ? "red" : "emerald"}
-          hint={`Interest ${inr(data.totals.interestDue)} · less advances`}
+          hint={`Interest / penalty ${inr(data.totals.interestDue)} · less advances`}
           icon={<Wallet className="w-3.5 h-3.5" />}
         />
         <StatCard
@@ -170,7 +170,7 @@ export function OverviewPanel({ perms, goTo }: MaintPanelProps) {
                 <th className={thCls}>Flat</th>
                 <th className={thCls}>Owner</th>
                 <th className={`${thCls} text-right`}>Maintenance</th>
-                <th className={`${thCls} text-right`}>Interest</th>
+                <th className={`${thCls} text-right`}>Interest / penalty</th>
                 <th className={`${thCls} text-right`}>Advance</th>
                 <th className={`${thCls} text-right`}>Net due</th>
                 <th className={`${thCls} text-right`}>Overdue</th>

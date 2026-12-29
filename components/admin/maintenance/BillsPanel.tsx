@@ -30,6 +30,7 @@ import {
   inr,
   todayIndia,
   useLoad,
+  type BillPenalty,
   type Demand,
   type PaymentMode,
 } from "@/components/collections/shared";
@@ -206,7 +207,10 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
                     )}
                   </td>
                   <td className={`${tdCls} whitespace-nowrap`}>{fmtDate(d.dueDate)}</td>
-                  <td className={`${tdCls} ${numCls}`}>{inr(d.totalAmount)}</td>
+                  <td className={`${tdCls} ${numCls}`}>
+                    {inr(d.totalAmount)}
+                    {d.penaltyAmount !== "0.00" && <span className="block text-[10px] text-zinc-500">incl. {inr(d.penaltyAmount)} penalty</span>}
+                  </td>
                   <td className={`${tdCls} ${numCls}`}>{inr(d.paidAmount)}</td>
                   <td className={`${tdCls} ${numCls} font-semibold`}>{inr(d.balance)}</td>
                   <td className={tdCls}>
@@ -244,6 +248,7 @@ export function BillsPanel({ flats, perms, initialFilter }: MaintPanelProps & { 
 
 interface DemandDetail {
   demand: Demand;
+  penalties: BillPenalty[];
   items: Array<{
     id: string;
     headId: string;
@@ -289,6 +294,33 @@ function BillDetailModal({
   const [cancelDate, setCancelDate] = useState(todayIndia());
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Penalties being removed: one, or all of the bill's.
+  const [removing, setRemoving] = useState<BillPenalty[] | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const livePenalties = d?.penalties.filter((p) => !p.waivedAt) ?? [];
+
+  async function submitRemove(e: React.FormEvent) {
+    e.preventDefault();
+    if (!removing) return;
+    if (removeReason.trim().length < 3) return setRemoveError("Please give a reason (at least 3 characters).");
+    setBusy(true);
+    setRemoveError(null);
+    try {
+      const r = await call<{ removed: string }>(`/api/admin/maintenance/demands/${demandId}/penalties/remove`, {
+        body: { reason: removeReason.trim(), penaltyIds: removing.map((p) => p.id) },
+      });
+      toast.success(`Late penalty of ${inr(r.removed)} removed.`);
+      setRemoving(null);
+      setRemoveReason("");
+      detail.reload();
+      onChanged();
+    } catch (e) {
+      setRemoveError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const activeAllocs = d?.allocations.filter((a) => !a.reversedAt) ?? [];
   const cancellable = d && d.demand.status !== "cancelled" && activeAllocs.length === 0;
@@ -375,6 +407,33 @@ function BillDetailModal({
                     <td className={`${tdCls} ${numCls}`}>{inr(d.demand.interestAmount)}</td>
                   </tr>
                 )}
+                {d.penalties.map((p) => (
+                  <tr key={p.id}>
+                    <td className={tdCls}>
+                      <span className={p.waivedAt ? "line-through opacity-60" : ""}>Late penalty, {p.monthLabel}</span>
+                      <span className="block text-[10px] text-zinc-500">
+                        {p.type === "percent" ? `${Number(p.value)}% of ${inr(p.unpaid)} unpaid` : `${inr(p.unpaid)} was unpaid`} · added {fmtDate(p.chargedOn)}
+                        {p.waivedAt && ` · removed: ${p.waiveReason}`}
+                      </span>
+                    </td>
+                    <td className={`${tdCls} ${numCls}`}>
+                      <span className={p.waivedAt ? "line-through opacity-60" : ""}>{inr(p.amount)}</span>
+                      {canCancel && !p.waivedAt && d.demand.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          aria-label={`Remove penalty for ${p.monthLabel}`}
+                          onClick={() => {
+                            setRemoveError(null);
+                            setRemoving([p]);
+                          }}
+                          className="block ml-auto text-[10px] font-sans font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
                 <tr className="font-semibold bg-zinc-50 dark:bg-zinc-900">
                   <td className={tdCls}>Total</td>
                   <td className={`${tdCls} ${numCls}`}>{inr(d.demand.totalAmount)}</td>
@@ -382,6 +441,32 @@ function BillDetailModal({
               </tbody>
             </TableWrap>
           </div>
+
+          {removing && (
+            <form onSubmit={submitRemove} className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 space-y-3">
+              <p className="text-xs">
+                Remove the late penalty for <strong>{removing.map((p) => p.monthLabel).join(", ")}</strong>? A correction entry is posted, and that
+                month is not charged again.
+              </p>
+              <Field label="Reason (the resident can see it)">
+                <input value={removeReason} onChange={(e) => setRemoveReason(e.target.value)} className={inputCls} maxLength={1000} required autoFocus placeholder="e.g. Paid on time, cheque was entered late" />
+              </Field>
+              <ErrorBanner message={removeError} />
+              <div className="flex flex-wrap gap-2 justify-end">
+                {livePenalties.length > removing.length && (
+                  <Button type="button" variant="ghost" onClick={() => setRemoving(livePenalties)}>
+                    Select all {livePenalties.length} months
+                  </Button>
+                )}
+                <Button type="button" variant="ghost" onClick={() => setRemoving(null)}>
+                  Keep penalty
+                </Button>
+                <Button type="submit" variant="danger" loading={busy}>
+                  Remove penalty
+                </Button>
+              </div>
+            </form>
+          )}
 
           <div>
             <h3 className="text-xs font-bold mb-2">Payments applied</h3>
@@ -393,7 +478,7 @@ function BillDetailModal({
                   <tr>
                     <th className={thCls}>Date</th>
                     <th className={thCls}>Source</th>
-                    <th className={`${thCls} text-right`}>Interest</th>
+                    <th className={`${thCls} text-right`}>Interest / penalty</th>
                     <th className={`${thCls} text-right`}>Principal</th>
                     <th className={`${thCls} text-right`}>Total</th>
                   </tr>

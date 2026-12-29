@@ -89,6 +89,8 @@ export const maintenanceBillingRuns = pgTable(
     interestRateAnnual: numeric("interest_rate_annual", { precision: 6, scale: 2 }).notNull().default("0"),
     demandCount: integer("demand_count").notNull().default(0),
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull().default("0"),
+    /** Late penalties this run added to earlier bills (not part of total_amount). */
+    latePenaltyAmount: numeric("late_penalty_amount", { precision: 14, scale: 2 }).notNull().default("0"),
     idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
     // regular = the month's bill; supplementary = an extra bill for a month already billed.
     runType: varchar("run_type", { length: 16 }).notNull().default("regular"),
@@ -135,6 +137,8 @@ export const maintenanceDemands = pgTable(
     interestAmount: numeric("interest_amount", { precision: 14, scale: 2 })
       .notNull()
       .default("0.00"),
+    /** Late penalties added after billing; part of interest_amount, kept in step by a trigger. */
+    penaltyAmount: numeric("penalty_amount", { precision: 14, scale: 2 }).notNull().default("0"),
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).notNull(),
     // posted | cancelled. Paid / partially paid is DERIVED from active allocations, never stored.
     status: varchar("status", { length: 32 }).notNull().default("posted"),
@@ -180,6 +184,7 @@ export const maintenanceDemands = pgTable(
     ),
     index("maintenance_demands_society_period_idx").on(table.societyId, table.billingYear, table.billingMonth),
     check("maintenance_demands_usage_chk", sql`${table.unitUsage} IS NULL OR ${table.unitUsage} IN ('residential','commercial')`),
+    check("maintenance_demands_penalty_chk", sql`${table.penaltyAmount} >= 0 AND ${table.penaltyAmount} <= ${table.interestAmount}`),
     check("maintenance_demands_status_chk", sql`${table.status} IN ('posted','cancelled')`),
     check("maintenance_demands_total_chk", sql`${table.totalAmount} = ${table.principalAmount} + ${table.interestAmount}`),
     foreignKey({
@@ -206,6 +211,72 @@ export const maintenanceDemands = pgTable(
     check(
       "maintenance_demands_amounts_chk",
       sql`${table.principalAmount} >= 0 AND ${table.interestAmount} >= 0 AND ${table.totalAmount} >= 0`
+    ),
+  ]
+);
+
+/** Late penalty of one bill for one late month, with the terms it was charged on. Waived, never deleted. */
+export const maintenanceLatePenalties = pgTable(
+  "maintenance_late_penalties",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    societyId: uuid("society_id")
+      .notNull()
+      .references(() => societies.id, { onDelete: "restrict" }),
+    demandId: uuid("demand_id").notNull(),
+    flatId: uuid("flat_id").notNull(),
+    billingRunId: uuid("billing_run_id").notNull(),
+    /** Month index (year * 12 + month - 1) the penalty is for. */
+    chargeMonth: integer("charge_month").notNull(),
+    chargedOn: date("charged_on").notNull(),
+    penaltyType: varchar("penalty_type", { length: 16 }).notNull(),
+    value: numeric("value", { precision: 14, scale: 2 }).notNull(),
+    /** Maintenance unpaid on the bill on charged_on. */
+    unpaidAmount: numeric("unpaid_amount", { precision: 14, scale: 2 }).notNull(),
+    amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+    journalEntryId: uuid("journal_entry_id").notNull(),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    waivedAt: timestamp("waived_at", { withTimezone: true }),
+    waivedByUserId: uuid("waived_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    waiveReason: text("waive_reason"),
+    waiverJournalEntryId: uuid("waiver_journal_entry_id"),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.societyId, table.demandId],
+      foreignColumns: [maintenanceDemands.societyId, maintenanceDemands.id],
+      name: "maintenance_late_penalties_demand_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.flatId],
+      foreignColumns: [flats.societyId, flats.id],
+      name: "maintenance_late_penalties_flat_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.billingRunId],
+      foreignColumns: [maintenanceBillingRuns.societyId, maintenanceBillingRuns.id],
+      name: "maintenance_late_penalties_run_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.journalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "maintenance_late_penalties_journal_fk",
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.societyId, table.waiverJournalEntryId],
+      foreignColumns: [journalEntries.societyId, journalEntries.id],
+      name: "maintenance_late_penalties_waiver_fk",
+    }).onDelete("restrict"),
+    unique("maintenance_late_penalties_month_uq").on(table.societyId, table.demandId, table.chargeMonth),
+    index("maintenance_late_penalties_flat_idx").on(table.societyId, table.flatId),
+    index("maintenance_late_penalties_run_idx").on(table.societyId, table.billingRunId),
+    check("maintenance_late_penalties_type_chk", sql`${table.penaltyType} IN ('fixed','percent')`),
+    check("maintenance_late_penalties_amount_chk", sql`${table.amount} > 0 AND ${table.value} > 0 AND ${table.unpaidAmount} > 0`),
+    check(
+      "maintenance_late_penalties_waiver_chk",
+      sql`(${table.waivedAt} IS NULL AND ${table.waiveReason} IS NULL AND ${table.waiverJournalEntryId} IS NULL)
+        OR (${table.waivedAt} IS NOT NULL AND length(btrim(${table.waiveReason})) >= 3 AND ${table.waiverJournalEntryId} IS NOT NULL)`
     ),
   ]
 );

@@ -17,6 +17,9 @@ const generateSchema = z.object({
   headIds: z.array(uuid).max(100).optional(),
   chargeInterest: z.boolean().optional(),
   interestRateAnnual: moneyInput.optional(),
+  // Adds the society's late penalty to earlier unpaid bills; penaltyKey = the terms the user was shown.
+  chargePenalty: z.boolean().optional(),
+  penaltyKey: z.string().max(100).optional(),
   applyAdvances: z.boolean().optional(),
   notes: z.string().max(1000).optional(),
   // "supplementary" = an extra bill for a month already billed (needs headIds and a reason, no interest).
@@ -51,7 +54,7 @@ export async function POST(request: NextRequest) {
     const idempotencyKey = request.headers.get("idempotency-key") ?? (typeof body?.idempotencyKey === "string" ? body.idempotencyKey : "");
     const result = await generateBills({ ...data, societyId: staff.societyId, userId: staff.id, idempotencyKey });
     if (!result.replay) {
-      await logSocietyAction({ societyId: staff.societyId, actorType: "staff", actorId: staff.id, action: "maintenance.bills_generated", entityType: "maintenance_billing_run", entityId: result.run.id, metadata: { billType: data.billType ?? "regular", reason: data.reason ?? null, month: data.billingMonth, year: data.billingYear, periodMonths: result.run.periodMonths, demands: result.run.demandCount, total: result.run.totalAmount, advancesApplied: result.advancesApplied } });
+      await logSocietyAction({ societyId: staff.societyId, actorType: "staff", actorId: staff.id, action: "maintenance.bills_generated", entityType: "maintenance_billing_run", entityId: result.run.id, metadata: { billType: data.billType ?? "regular", reason: data.reason ?? null, month: data.billingMonth, year: data.billingYear, periodMonths: result.run.periodMonths, demands: result.run.demandCount, total: result.run.totalAmount, latePenalty: result.run.latePenaltyAmount, advancesApplied: result.advancesApplied } });
     }
     return Response.json({ success: true, ...result }, { status: result.replay ? 200 : 201 });
   } catch (error) {

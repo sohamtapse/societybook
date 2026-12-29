@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toastError, useToast } from "@/components/ui/toast";
+import { USUAL_YEARLY_LIMIT, yearlyPercent, type PenaltyType } from "@/lib/services/collections/penalty-terms";
 import { BILLING_FREQUENCIES, FREQUENCY_LABEL, periodLabel, periodStartMonths, toFrequency } from "@/lib/services/collections/period";
 import {
   Settings,
@@ -11,6 +12,7 @@ import {
   Percent,
   Receipt,
   FileText,
+  AlarmClock,
   Loader2,
   MessageSquareWarning,
   Save,
@@ -36,6 +38,10 @@ export interface SocietySettingsData {
     residentComplaintsVisible: boolean;
     expenseMakerChecker: boolean;
     billingFrequencyMonths: number;
+    latePenaltyType: PenaltyType;
+    latePenaltyValue: string;
+    latePenaltyMax: string | null;
+    latePenaltyFrom: string | null;
   };
 }
 
@@ -51,6 +57,14 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
   const [startMonth, setStartMonth] = useState(String(settings.financialYearStartMonth));
   const [frequency, setFrequency] = useState(toFrequency(settings.billingFrequencyMonths));
   const [startDay, setStartDay] = useState(String(settings.financialYearStartDay));
+
+  const [penaltyType, setPenaltyType] = useState<PenaltyType>(settings.latePenaltyType);
+  const [penaltyValue, setPenaltyValue] = useState(settings.latePenaltyType === "none" ? "" : settings.latePenaltyValue);
+  const [penaltyMax, setPenaltyMax] = useState(settings.latePenaltyMax ?? "");
+  const [penaltyFrom, setPenaltyFrom] = useState(settings.latePenaltyFrom);
+  const penaltyOn = penaltyType !== "none";
+  // For the example and the warning: what it comes to on ₹1,000 of monthly maintenance.
+  const penaltyYearly = yearlyPercent(penaltyType, Number(penaltyValue), 1000);
 
   const [loading, setLoading] = useState(false);
 
@@ -71,11 +85,15 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
           residentComplaintsVisible: complaintsVisible,
           expenseMakerChecker: makerChecker,
           billingFrequencyMonths: frequency,
+          latePenalty: penaltyOn
+            ? { type: penaltyType, value: penaltyValue.trim(), max: penaltyMax.trim() || null }
+            : { type: "none" },
         }),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save settings");
+      setPenaltyFrom(data.settings?.latePenaltyFrom ?? null);
 
       toast.success("Society settings updated successfully.");
     } catch (err: unknown) {
@@ -194,6 +212,89 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
           </div>
         </div>
 
+        {/* Late penalty */}
+        <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-4">
+          <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <AlarmClock className="w-4 h-4 text-emerald-600" />
+            <span>Late Penalty</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="penalty-type" className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                For each month a bill stays unpaid
+              </label>
+              <select
+                id="penalty-type"
+                value={penaltyType}
+                onChange={(e) => setPenaltyType(e.target.value as PenaltyType)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100"
+              >
+                <option value="none">No late penalty</option>
+                <option value="fixed">Fixed amount (₹)</option>
+                <option value="percent">Percentage (%)</option>
+              </select>
+            </div>
+            {penaltyOn && (
+              <>
+                <div>
+                  <label htmlFor="penalty-value" className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                    {penaltyType === "fixed" ? "Penalty per month (₹)" : "Penalty per month (%)"}
+                  </label>
+                  <input
+                    id="penalty-value"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    pattern="\d{1,8}(\.\d{1,2})?"
+                    title="A number like 50 or 1.75"
+                    placeholder={penaltyType === "fixed" ? "e.g. 50" : "e.g. 1.75"}
+                    value={penaltyValue}
+                    onChange={(e) => setPenaltyValue(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-mono"
+                  />
+                  <span className="text-[10px] text-zinc-400 mt-1 block">
+                    {penaltyType === "fixed" ? "The full amount, even when part of the bill is paid." : "Of the maintenance still unpaid on the bill."}
+                  </span>
+                </div>
+                <div>
+                  <label htmlFor="penalty-max" className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+                    Most per bill (₹, optional)
+                  </label>
+                  <input
+                    id="penalty-max"
+                    type="text"
+                    inputMode="decimal"
+                    pattern="\d{1,8}(\.\d{1,2})?"
+                    title="A number like 600, or empty"
+                    placeholder="No limit"
+                    value={penaltyMax}
+                    onChange={(e) => setPenaltyMax(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 font-mono"
+                  />
+                  <span className="text-[10px] text-zinc-400 mt-1 block">Penalties on one bill stop at this amount.</span>
+                </div>
+              </>
+            )}
+          </div>
+          {penaltyOn ? (
+            <>
+              <p className="text-[11px] text-zinc-500">
+                Added to each unpaid bill when the flat&apos;s next regular bill is generated, if the due date has passed. It is worked out on
+                maintenance only, never on an earlier penalty, and it replaces the overdue interest below.{" "}
+                {penaltyFrom ? `Counted from ${penaltyFrom.split("-").reverse().join("/")}, the day it was turned on.` : "Counted from the day you save it; earlier months are not charged."}
+              </p>
+              {penaltyYearly !== null && penaltyYearly > USUAL_YEARLY_LIMIT && (
+                <p role="alert" className="p-3 rounded-lg text-xs bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+                  {penaltyType === "fixed" ? `On ₹1,000 a month this is ${penaltyYearly}% a year.` : `This is ${penaltyYearly}% a year.`} Maharashtra&apos;s
+                  model bye-laws allow at most {USUAL_YEARLY_LIMIT}% a year on late dues. Check your bye-laws or ask your auditor before using it.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="text-[11px] text-zinc-500">Unpaid bills get no penalty. Overdue interest (below) can still be charged.</p>
+          )}
+        </div>
+
         {/* Voucher Prefixes & Overdue Interest */}
         <div className="p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-4">
           <div className="flex items-center gap-2 text-sm font-bold text-zinc-950 dark:text-white border-b border-zinc-200 dark:border-zinc-800 pb-3">
@@ -246,7 +347,7 @@ export function SettingsClient({ initialData }: { initialData: SocietySettingsDa
                 />
                 <Percent className="w-3.5 h-3.5 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2" />
               </div>
-              <span className="text-[10px] text-zinc-400 mt-1 block">Maharashtra model bye-laws default: 18-21%</span>
+              <span className="text-[10px] text-zinc-400 mt-1 block">{penaltyOn ? "Not used while the late penalty is on" : "Maharashtra model bye-laws default: 18-21%"}</span>
             </div>
           </div>
         </div>

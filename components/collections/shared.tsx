@@ -25,7 +25,10 @@ export interface Demand {
   billDate: string;
   dueDate: string;
   principalAmount: string;
+  /** Interest charged on the bill itself (late penalties are separate). */
   interestAmount: string;
+  /** Late penalties added to this bill since, removed ones left out. */
+  penaltyAmount: string;
   totalAmount: string;
   paidAmount: string;
   balance: string;
@@ -38,6 +41,19 @@ export interface Demand {
   /** regular = the month's bill; supplementary = an extra bill (with its reason). */
   billType: "regular" | "supplementary";
   extraReason: string | null;
+}
+
+/** One late month's penalty on a bill. */
+export interface BillPenalty {
+  id: string;
+  monthLabel: string;
+  chargedOn: string;
+  type: "fixed" | "percent";
+  value: string;
+  unpaid: string;
+  amount: string;
+  waivedAt: string | null;
+  waiveReason: string | null;
 }
 
 export interface PaymentRow {

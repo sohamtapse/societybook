@@ -6,6 +6,7 @@ import { societySettings } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
 import { logSocietyAction } from "@/lib/audit";
 import { AccountingError } from "@/lib/accounting/errors";
+import { getPenaltyTerms, nextPenaltyTerms } from "@/lib/services/collections/late-penalty";
 import { assertCycleChangeAllowed, getBillingCycle, lockBillingRuns } from "@/lib/services/collections/billing-frequency";
 
 const updateSettingsSchema = z.object({
@@ -19,6 +20,14 @@ const updateSettingsSchema = z.object({
   expenseMakerChecker: z.boolean().optional(),
   // Months each regular bill covers. Optional for the same reason.
   billingFrequencyMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]).optional(),
+  // Late penalty per unpaid month. Optional for the same reason; the start date is set here, not sent.
+  latePenalty: z
+    .object({
+      type: z.enum(["none", "fixed", "percent"]),
+      value: z.string().regex(/^\d{1,8}(\.\d{1,2})?$/).optional(),
+      max: z.string().regex(/^\d{1,8}(\.\d{1,2})?$/).nullish(),
+    })
+    .optional(),
 });
 
 export async function GET(_request: NextRequest) {
@@ -70,7 +79,7 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const data = parsed.data;
+    const { latePenalty, ...data } = parsed.data;
 
     const updated = await db.transaction(async (tx) => {
       // Takes turns with bill generation, so a run never sees the frequency change half-way.
@@ -83,10 +92,15 @@ export async function PUT(request: NextRequest) {
       if (next.frequency !== before.frequency || next.fyStartMonth !== before.fyStartMonth) {
         await assertCycleChangeAllowed(tx, staff.societyId, next);
       }
+      const terms = latePenalty && nextPenaltyTerms(await getPenaltyTerms(tx, staff.societyId), latePenalty);
+      const values = {
+        ...data,
+        ...(terms && { latePenaltyType: terms.type, latePenaltyValue: terms.value, latePenaltyMax: terms.max, latePenaltyFrom: terms.from }),
+      };
       const [row] = await tx
         .insert(societySettings)
-        .values({ societyId: staff.societyId, ...data, currencyCode: "INR", updatedAt: new Date() })
-        .onConflictDoUpdate({ target: societySettings.societyId, set: { ...data, updatedAt: new Date() } })
+        .values({ societyId: staff.societyId, ...values, currencyCode: "INR", updatedAt: new Date() })
+        .onConflictDoUpdate({ target: societySettings.societyId, set: { ...values, updatedAt: new Date() } })
         .returning();
       return row;
     });
@@ -98,7 +112,7 @@ export async function PUT(request: NextRequest) {
       action: "settings.update",
       entityType: "society_settings",
       entityId: updated.id,
-      metadata: data,
+      metadata: parsed.data,
     });
 
     return Response.json({ success: true, settings: updated });

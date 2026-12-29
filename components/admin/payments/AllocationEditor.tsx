@@ -157,7 +157,7 @@ export function AllocationEditor({
                       "Previous dues (opening balance)"
                     )}
                     {it.interestDue !== "0.00" && (
-                      <span className="block text-[10px] text-zinc-400">incl. interest {inr(it.interestDue)} (settled first)</span>
+                      <span className="block text-[10px] text-zinc-400">incl. interest / penalty {inr(it.interestDue)} (settled first)</span>
                     )}
                   </td>
                   <td className={`${tdCls} ${numCls}`}>{inr(it.totalDue)}</td>

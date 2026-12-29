@@ -17,6 +17,9 @@ const generateSchema = z.object({
   headIds: z.array(uuid).max(100).optional(),
   chargeInterest: z.boolean().optional(),
   interestRateAnnual: moneyInput.optional(),
+  // Adds the society's late penalty to earlier unpaid bills; penaltyKey = the terms the user was shown.
+  chargePenalty: z.boolean().optional(),
+  penaltyKey: z.string().max(100).optional(),
   applyAdvances: z.boolean().optional(),
   notes: z.string().max(1000).optional(),
   // "supplementary" = an extra bill for a month already billed (needs headIds and a reason, no interest).
