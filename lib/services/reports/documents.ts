@@ -122,11 +122,11 @@ function bookDoc(data: Awaited<ReturnType<typeof cashBankBook>>): Body {
   };
 }
 
-/** Trial balance groups in the order Tally prints them. */
+/** Trial balance groups: assets first, as on the balance sheet and the accounting screen. */
 const TB_GROUPS: Array<[AccountType, string]> = [
-  ["equity", "Capital, Funds & Reserves"],
-  ["liability", "Liabilities"],
   ["asset", "Assets"],
+  ["liability", "Liabilities"],
+  ["equity", "Capital, Funds & Reserves"],
   ["income", "Income"],
   ["expense", "Expenditure"],
 ];
@@ -243,7 +243,7 @@ export const REPORTS = {
     schema: z.object({ asOf: isoDate, compareAsOf: isoDate.optional() }),
     run: (soc: string, p: { asOf: string; compareAsOf?: string }) => balanceSheet({ societyId: soc, ...p, includeZero: true }),
     toDoc: (data: Awaited<ReturnType<typeof balanceSheet>>): Body => {
-      // Tally horizontal form: Liabilities & funds on the left, assets on the right, equal totals.
+      // Horizontal form: assets on the left, liabilities & funds on the right (the client's choice), equal totals.
       const keys = data.columns.map((_, i) => `c${i}`);
       const cols = (label: string): ReportColumn[] => [
         { key: "name", label, width: 4 },
@@ -253,16 +253,16 @@ export const REPORTS = {
       // A difference (books not balanced) is shown on the short side, as Tally does, so the totals agree;
       // the warning note below still says the balance sheet does not tally.
       const diff = data.difference.map((d) => money(d));
-      const left: ReportRow[] = [
+      const funds: ReportRow[] = [
         ...tallyRows(data.liabilities.rows, keys),
         ...tallyRows(data.equity.rows, keys),
         { cells: cellsFor("Income & Expenditure Account", keys, ie.total), style: "heading" },
         { cells: cellsFor("Opening balance (surplus brought forward)", keys, ie.broughtForward), indent: 1 },
         { cells: cellsFor("Add: surplus / (deficit) for the year", keys, ie.currentYear), indent: 1 },
       ];
-      const right: ReportRow[] = tallyRows(data.assets.rows, keys);
-      if (diff.some((d) => d.gt(0))) left.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.gt(0) ? fmt(d) : null))), style: "muted" });
-      if (diff.some((d) => d.lt(0))) right.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.lt(0) ? fmt(d.neg()) : null))), style: "muted" });
+      const assets: ReportRow[] = tallyRows(data.assets.rows, keys);
+      if (diff.some((d) => d.gt(0))) funds.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.gt(0) ? fmt(d) : null))), style: "muted" });
+      if (diff.some((d) => d.lt(0))) assets.push({ cells: cellsFor("Difference in books", keys, diff.map((d) => (d.lt(0) ? fmt(d.neg()) : null))), style: "muted" });
       const total = data.totalAssets.map((a, i) => {
         const l = money(data.totalLiabilitiesAndFunds[i]);
         return fmt(money(a).gt(l) ? money(a) : l);
@@ -276,8 +276,8 @@ export const REPORTS = {
             columns: [],
             rows: [],
             sides: [
-              { columns: cols("Liabilities & Funds"), rows: left, total: { cells: cellsFor("Total", keys, total), style: "total" } },
-              { columns: cols("Assets"), rows: right, total: { cells: cellsFor("Total", keys, total), style: "total" } },
+              { columns: cols("Assets"), rows: assets, total: { cells: cellsFor("Total", keys, total), style: "total" } },
+              { columns: cols("Liabilities & Funds"), rows: funds, total: { cells: cellsFor("Total", keys, total), style: "total" } },
             ],
           },
         ],

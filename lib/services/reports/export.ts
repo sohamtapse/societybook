@@ -38,7 +38,7 @@ export interface ReportSection {
   columns: ReportColumn[];
   rows: ReportRow[];
   /**
-   * Two-sided layout (liabilities | assets, expenditure | income, receipts | payments). When set,
+   * Two-sided layout (assets | liabilities, expenditure | income, receipts | payments). When set,
    * `columns`/`rows` are empty: screen, PDF and Excel draw the sides next to each other with the
    * totals on one line; CSV lists the left side, then the right.
    */
