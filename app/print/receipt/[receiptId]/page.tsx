@@ -89,9 +89,9 @@ export default async function ReceiptPrintPage({
     : "";
 
   return (
-    <main className="min-h-screen bg-zinc-100 print:bg-white text-zinc-900 py-8 print:py-0 px-4 print:px-0">
+    <main className="min-h-screen bg-zinc-100 print:bg-white text-zinc-900 py-8 print:py-0 px-2 sm:px-4 print:px-0">
       <PrintActions backHref={backHref} />
-      <article className="relative mx-auto max-w-[720px] bg-white border border-zinc-300 print:border-zinc-400 rounded-lg print:rounded-none shadow-sm print:shadow-none p-8 overflow-hidden">
+      <article className="relative mx-auto max-w-[720px] bg-white border border-zinc-300 print:border-zinc-400 rounded-lg print:rounded-none shadow-sm print:shadow-none p-4 max-[359px]:p-2 sm:p-8 print:p-8 overflow-hidden">
         {cancelled && (
           <div
             aria-hidden
@@ -141,44 +141,45 @@ export default async function ReceiptPrintPage({
           dated {fmtDate(payment.paymentDate)}, towards maintenance and other charges as detailed below.
         </div>
 
-        <table className="w-full mt-5 text-sm border border-zinc-400 border-collapse">
+        <div className="mt-5 overflow-x-auto print:overflow-visible">
+        <table className="w-full text-[11px] max-[359px]:text-[10px] sm:text-sm print:text-sm border border-zinc-400 border-collapse">
           <thead>
             <tr className="bg-zinc-100">
-              <th className="border border-zinc-400 px-2 py-1 text-left font-semibold">Particulars</th>
-              <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-28">Interest / penalty</th>
-              <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-28">Principal</th>
-              <th className="border border-zinc-400 px-2 py-1 text-right font-semibold w-32">Amount</th>
+              <th className="border border-zinc-400 px-1 sm:px-2 py-1 text-left font-semibold">Particulars</th>
+              <th className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-semibold sm:w-28">Interest / penalty</th>
+              <th className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-semibold sm:w-28">Principal</th>
+              <th className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-semibold sm:w-32">Amount</th>
             </tr>
           </thead>
           <tbody>
             {allocations.map((a, i) => (
               <tr key={i}>
-                <td className="border border-zinc-400 px-2 py-1 align-top">
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1 align-top">
                   <div>{a.label}</div>
                   {a.bill && (a.bill.items.length > 0 || a.bill.interest !== "0.00" || a.bill.penalty !== "0.00") && (
-                    <table className="w-full mt-1 mb-0.5 text-xs text-zinc-700">
+                    <table className="w-full mt-1 mb-0.5 text-[10px] max-[359px]:text-[9px] sm:text-xs print:text-xs text-zinc-700">
                       <tbody>
                         {a.bill.items.map((it, j) => (
                           <tr key={j}>
-                            <td className="py-0.5 pl-3">{it.description}</td>
+                            <td className="py-0.5 sm:pl-3">{it.description}</td>
                             <td className="py-0.5 text-right font-mono whitespace-nowrap">{inr(it.amount)}</td>
                           </tr>
                         ))}
                         {a.bill.interest !== "0.00" && (
                           <tr>
-                            <td className="py-0.5 pl-3">Interest on arrears</td>
+                            <td className="py-0.5 sm:pl-3">Interest on arrears</td>
                             <td className="py-0.5 text-right font-mono whitespace-nowrap">{inr(a.bill.interest)}</td>
                           </tr>
                         )}
                         {a.bill.penalty !== "0.00" && (
                           <tr>
-                            <td className="py-0.5 pl-3">Late penalty</td>
+                            <td className="py-0.5 sm:pl-3">Late penalty</td>
                             <td className="py-0.5 text-right font-mono whitespace-nowrap">{inr(a.bill.penalty)}</td>
                           </tr>
                         )}
                         {a.amount !== a.bill.total && (
                           <tr className="text-zinc-500">
-                            <td className="pt-1 pl-3 italic" colSpan={2}>
+                            <td className="pt-1 sm:pl-3 italic" colSpan={2}>
                               Bill total {inr(a.bill.total)}; this payment covers {inr(a.amount)} of it.
                             </td>
                           </tr>
@@ -187,27 +188,28 @@ export default async function ReceiptPrintPage({
                     </table>
                   )}
                 </td>
-                <td className="border border-zinc-400 px-2 py-1 text-right font-mono align-top">{a.interest === "0.00" ? "—" : inr(a.interest)}</td>
-                <td className="border border-zinc-400 px-2 py-1 text-right font-mono align-top">{inr(a.principal)}</td>
-                <td className="border border-zinc-400 px-2 py-1 text-right font-mono align-top">{inr(a.amount)}</td>
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-mono align-top">{a.interest === "0.00" ? "—" : inr(a.interest)}</td>
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-mono align-top">{inr(a.principal)}</td>
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-mono align-top">{inr(a.amount)}</td>
               </tr>
             ))}
             {advance !== "0.00" && (
               <tr>
-                <td className="border border-zinc-400 px-2 py-1" colSpan={3}>
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1" colSpan={3}>
                   Advance (adjusted against future bills)
                 </td>
-                <td className="border border-zinc-400 px-2 py-1 text-right font-mono">{inr(advance)}</td>
+                <td className="border border-zinc-400 px-1 sm:px-2 py-1 text-right font-mono">{inr(advance)}</td>
               </tr>
             )}
             <tr className="font-bold bg-zinc-50">
-              <td className="border border-zinc-400 px-2 py-1.5" colSpan={3}>
+              <td className="border border-zinc-400 px-1 sm:px-2 py-1.5" colSpan={3}>
                 Total received
               </td>
-              <td className="border border-zinc-400 px-2 py-1.5 text-right font-mono">{inr(receipt.amount)}</td>
+              <td className="border border-zinc-400 px-1 sm:px-2 py-1.5 text-right font-mono">{inr(receipt.amount)}</td>
             </tr>
           </tbody>
         </table>
+        </div>
 
         {yearDiscount && (
           <p className="text-[11px]">

@@ -1,7 +1,7 @@
 import { clientIp } from "@/lib/auth/throttle";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, count, and } from "drizzle-orm";
+import { eq, count, and, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   flats,
@@ -15,11 +15,12 @@ import {
   unitTypes,
 } from "@/db/schema";
 import { requireSocietyStaff, AuthorizationError, AuthenticationError } from "@/lib/auth/context";
+import { isUniqueViolation } from "@/lib/accounting/errors";
 import { logSocietyAction } from "@/lib/audit";
 import { provisionFlatPortalAccount } from "@/lib/services/provisioning";
 
 const createFlatSchema = z.object({
-  flatNumber: z.string().min(1).max(32),
+  flatNumber: z.string().trim().min(1).max(32),
   buildingId: z.string().uuid().optional().nullable(),
   wingId: z.string().uuid().optional().nullable(),
   floorNumber: z.number().int().optional().nullable(),
@@ -158,12 +159,31 @@ export async function POST(request: NextRequest) {
         if (!validType) throw new Error("INVALID_UNIT_TYPE: Unit type not found in your society or inactive");
       }
 
+      // Same number in the same place already? Checked here because the unique index ignores flats
+      // without a building or wing.
+      const [taken] = await tx
+        .select({ id: flats.id })
+        .from(flats)
+        .where(
+          and(
+            eq(flats.societyId, staff.societyId),
+            eq(flats.flatNumber, data.flatNumber),
+            data.buildingId ? eq(flats.buildingId, data.buildingId) : isNull(flats.buildingId),
+            data.wingId ? eq(flats.wingId, data.wingId) : isNull(flats.wingId)
+          )
+        )
+        .limit(1);
+      if (taken) {
+        const place = data.wingId ? " in this wing" : data.buildingId ? " in this building" : "";
+        throw new Error(`FLAT_ALREADY_EXISTS: Flat ${data.flatNumber} already exists${place}`);
+      }
+
       // Insert new flat scoped strictly to staff's society
       const [newFlat] = await tx
         .insert(flats)
         .values({
           societyId: staff.societyId,
-          flatNumber: data.flatNumber.trim(),
+          flatNumber: data.flatNumber,
           buildingId: data.buildingId,
           wingId: data.wingId,
           floorNumber: data.floorNumber,
@@ -219,6 +239,13 @@ export async function POST(request: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith("FLAT_ALREADY_EXISTS")) {
+      return Response.json({ error: error.message.replace("FLAT_ALREADY_EXISTS: ", "") }, { status: 409 });
+    }
+    // Two people adding the same flat at the same moment.
+    if (isUniqueViolation(error, "flats_society_building_wing_number_uq")) {
+      return Response.json({ error: "This flat already exists" }, { status: 409 });
+    }
     if (error instanceof Error && error.message.startsWith("SOCIETY_FLAT_LIMIT_REACHED")) {
       return Response.json({ error: error.message }, { status: 403 });
     }

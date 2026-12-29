@@ -171,7 +171,7 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
 
       <main className="max-w-2xl mx-auto px-4 py-5 space-y-5">
         <MeetingBanner base="/api/resident/meetings" loginPath={LOGIN} onOpen={openMeeting} />
-        <nav aria-label="Portal sections" className="grid grid-flow-col auto-cols-fr gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900">
+        <nav aria-label="Portal sections" className="flex gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900">
           {(
             [
               { id: "home", label: "Dues & payments", icon: Wallet },
@@ -189,11 +189,11 @@ export function ResidentPortal({ societyName }: { societyName: string }) {
                   if (t.id === "complaints") setComplaintsNonce((x) => x + 1);
                 }}
                 aria-current={on ? "page" : undefined}
-                className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                className={`flex-auto min-w-0 inline-flex items-center justify-center gap-1.5 px-1 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
                   on ? "bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-xs" : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0 max-[359px]:hidden" />
                 <span className="truncate">{t.label}</span>
               </button>
             );
